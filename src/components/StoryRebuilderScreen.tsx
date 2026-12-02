@@ -269,7 +269,7 @@ export const StoryRebuilderScreen: React.FC<StoryRebuilderScreenProps> = ({
                 className="h-11 px-5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-bold flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 cursor-pointer font-korean"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>완독 완료!</span>
+                <span>완료! 결과 화면으로</span>
               </button>
             )}
           </div>

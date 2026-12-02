@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { Home } from 'lucide-react';
-import { WordDefinition, WordBankItem, ReadingFeedback } from './types';
+import { EmotionType, WordDefinition, WordBankItem, ReadingFeedback } from './types';
 import { STORY_PAGES, INFERENCE_QUESTIONS, EMOTION_OPTIONS } from './data/storyData';
 import { Header } from './components/Header';
 import { CoverScreen } from './components/CoverScreen';
@@ -65,6 +65,10 @@ export default function App() {
   );
   const [pointedPracticeWords, setPointedPracticeWords] = useState<string[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
+  const [selectedEmotion, setSelectedEmotion] = useState<EmotionType>('happy');
+  const [selectedBecause, setSelectedBecause] = useState<string>(
+    EMOTION_OPTIONS[0].becauseOptions[0]
+  );
   const [sentenceFeedbacks, setSentenceFeedbacks] = useState<Record<string, ReadingFeedback>>({});
   const [savedWords, setSavedWords] = useState<WordBankItem[]>([]);
   const [questionAnswers, setQuestionAnswers] = useState<
@@ -73,6 +77,8 @@ export default function App() {
   const [completedStoryIds, setCompletedStoryIds] = useState<string[]>([]);
   const [badgeCount, setBadgeCount] = useState<number>(1);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+
+  const savingRecordRef = useRef<boolean>(false);
 
   // Modal States
   const [activeWordPopup, setActiveWordPopup] = useState<WordDefinition | null>(null);
@@ -153,6 +159,8 @@ export default function App() {
         if (Array.isArray(parsed.pointedPracticeWords))
           setPointedPracticeWords(parsed.pointedPracticeWords);
         if (parsed.activeRecordId) setActiveRecordId(parsed.activeRecordId);
+        if (parsed.selectedEmotion) setSelectedEmotion(parsed.selectedEmotion);
+        if (parsed.selectedBecause) setSelectedBecause(parsed.selectedBecause);
         if (parsed.sentenceFeedbacks) setSentenceFeedbacks(parsed.sentenceFeedbacks);
         if (parsed.savedWords) setSavedWords(parsed.savedWords);
         if (parsed.questionAnswers) setQuestionAnswers(parsed.questionAnswers);
@@ -176,6 +184,8 @@ export default function App() {
         firstTryCorrectSentenceIds: Array.from(firstTryCorrectSentenceIds),
         pointedPracticeWords,
         activeRecordId,
+        selectedEmotion,
+        selectedBecause,
         sentenceFeedbacks,
         savedWords,
         questionAnswers,
@@ -195,6 +205,8 @@ export default function App() {
     firstTryCorrectSentenceIds,
     pointedPracticeWords,
     activeRecordId,
+    selectedEmotion,
+    selectedBecause,
     sentenceFeedbacks,
     savedWords,
     questionAnswers,
@@ -298,16 +310,21 @@ export default function App() {
     });
   };
 
-  // Mark story as completed, save Firestore learning record, and award badge
-  const completeStoryAndAwardBadge = () => {
+  // Mark story as completed, save Firestore learning record once per story, and open Badge screen
+  const handleFinishAndGetBadge = (feelingSentenceOverride?: string) => {
     if (!completedStoryIds.includes(CURRENT_STORY_ID)) {
       setCompletedStoryIds((prev) => [...prev, CURRENT_STORY_ID]);
       setBadgeCount((prev) => prev + 1);
     }
 
-    if (user && !activeRecordId) {
+    const activeOption =
+      EMOTION_OPTIONS.find((e) => e.type === selectedEmotion) || EMOTION_OPTIONS[0];
+    const feelingSentence =
+      feelingSentenceOverride || `I felt ${activeOption.label} because ${selectedBecause}`;
+
+    if (user && !activeRecordId && !savingRecordRef.current) {
+      savingRecordRef.current = true;
       const recordId = `rec_${user.uid.slice(0, 12)}_${Date.now()}`;
-      const defaultFeeling = `I felt ${EMOTION_OPTIONS[0].label} because ${EMOTION_OPTIONS[0].becauseOptions[0]}`;
       const dateDisplay = new Date().toLocaleDateString('en-CA');
       const studentName =
         savedStudentName || user.displayName || user.email?.split('@')[0] || 'Student';
@@ -322,13 +339,13 @@ export default function App() {
         readingFirstTryCount: firstTryCorrectSentenceIds.size,
         readingTotalSentences: totalSentencesCount,
         wordsToPractice: pointedPracticeWords,
-        feelingSentence: defaultFeeling,
+        feelingSentence,
       }).catch((err) => {
         console.warn('Failed to save learning record:', err);
       });
     }
 
-    setScreen('result');
+    setScreen('final');
   };
 
   const handleFeelingSentenceChange = (sentence: string) => {
@@ -347,7 +364,7 @@ export default function App() {
       if (currentPageNum < STORY_PAGES.length) {
         setCurrentPageNum((prev) => prev + 1);
       } else {
-        completeStoryAndAwardBadge();
+        setScreen('result');
       }
     }
   };
@@ -370,7 +387,7 @@ export default function App() {
       setCurrentPageNum((prev) => prev + 1);
       setScreen('story');
     } else {
-      completeStoryAndAwardBadge();
+      setScreen('result');
     }
   };
 
@@ -381,12 +398,30 @@ export default function App() {
     setFirstTryCorrectSentenceIds(new Set());
     setPointedPracticeWords([]);
     setActiveRecordId(null);
+    savingRecordRef.current = false;
+    setSelectedEmotion('happy');
+    setSelectedBecause(EMOTION_OPTIONS[0].becauseOptions[0]);
     setSentenceFeedbacks({});
     setQuestionAnswers({});
   };
 
-  // Restart current story from Cover screen
+  // Restart current story from Cover screen (used by catalog)
   const handleRestartStory = () => {
+    resetReadingSession();
+    setScreen('cover');
+  };
+
+  // Read again from Badge screen -> Page 1 of the same story
+  const handleReadAgainFromBadge = () => {
+    stopSpeaking();
+    resetReadingSession();
+    setCurrentPageNum(1);
+    setScreen('story');
+  };
+
+  // Home from Badge screen -> Cover screen
+  const handleGoHomeFromBadge = () => {
+    stopSpeaking();
     resetReadingSession();
     setScreen('cover');
   };
@@ -525,24 +560,34 @@ export default function App() {
             totalSentencesCount={totalSentencesCount}
             badgeCount={badgeCount}
             recordSaved={Boolean(activeRecordId)}
+            selectedEmotion={selectedEmotion}
+            selectedBecause={selectedBecause}
+            onSelectEmotion={(emotion, defaultBecause) => {
+              setSelectedEmotion(emotion);
+              setSelectedBecause(defaultBecause);
+            }}
+            onSelectBecause={setSelectedBecause}
             onFeelingSentenceChange={handleFeelingSentenceChange}
             onOpenWordBank={() => setIsWordBankOpen(true)}
             onOpenStoryRebuilder={() => setScreen('rebuilder')}
+            onFinishAndGetBadge={handleFinishAndGetBadge}
           />
         )}
 
         {screen === 'rebuilder' && user && (
           <StoryRebuilderScreen
             onBackToResult={() => setScreen('result')}
-            onFinishRebuilder={() => setScreen('final')}
+            onFinishRebuilder={() => setScreen('result')}
           />
         )}
 
         {screen === 'final' && user && (
           <FinalScreen
             badgeCount={badgeCount}
-            onRestartStory={handleRestartStory}
+            recordSaved={Boolean(activeRecordId)}
+            onReadAgain={handleReadAgainFromBadge}
             onOpenBookCatalog={() => setScreen('catalog')}
+            onGoHome={handleGoHomeFromBadge}
           />
         )}
 

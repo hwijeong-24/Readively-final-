@@ -25,9 +25,14 @@ interface ResultScreenProps {
   totalSentencesCount: number;
   badgeCount: number;
   recordSaved?: boolean;
+  selectedEmotion: EmotionType;
+  selectedBecause: string;
+  onSelectEmotion: (emotion: EmotionType, defaultBecause: string) => void;
+  onSelectBecause: (because: string) => void;
   onFeelingSentenceChange?: (sentence: string) => void;
   onOpenWordBank: () => void;
   onOpenStoryRebuilder: () => void;
+  onFinishAndGetBadge: (feelingSentence: string) => void;
 }
 
 export const ResultScreen: React.FC<ResultScreenProps> = ({
@@ -38,15 +43,15 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
   totalSentencesCount,
   badgeCount,
   recordSaved = false,
+  selectedEmotion,
+  selectedBecause,
+  onSelectEmotion,
+  onSelectBecause,
   onFeelingSentenceChange,
   onOpenWordBank,
   onOpenStoryRebuilder,
+  onFinishAndGetBadge,
 }) => {
-  const [selectedEmotion, setSelectedEmotion] = useState<EmotionType>('happy');
-  const [selectedBecause, setSelectedBecause] = useState<string>(
-    EMOTION_OPTIONS[0].becauseOptions[0]
-  );
-
   // Speech recognition state (no MediaRecorder, no audio saving)
   const [isListening, setIsListening] = useState<boolean>(false);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
@@ -87,17 +92,17 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
   };
 
   const handleSelectEmotion = (type: EmotionType) => {
-    setSelectedEmotion(type);
     const option = EMOTION_OPTIONS.find((e) => e.type === type);
+    const defaultBecause = option ? option.becauseOptions[0] : selectedBecause;
+    onSelectEmotion(type, defaultBecause);
     if (option) {
-      setSelectedBecause(option.becauseOptions[0]);
-      onFeelingSentenceChange?.(`I felt ${option.label} because ${option.becauseOptions[0]}`);
+      onFeelingSentenceChange?.(`I felt ${option.label} because ${defaultBecause}`);
     }
     resetListeningState();
   };
 
   const handleSelectBecause = (becauseText: string) => {
-    setSelectedBecause(becauseText);
+    onSelectBecause(becauseText);
     onFeelingSentenceChange?.(`I felt ${activeEmotionOption.label} because ${becauseText}`);
     resetListeningState();
   };
@@ -470,21 +475,43 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
 
       {/* Action Buttons */}
       <div className="space-y-2.5 pt-2 pb-2">
+        {/* Primary Action: Finish & get badge right away */}
+        <button
+          onClick={() => {
+            stopSpeaking();
+            sounds.playSuccessChime();
+            onFinishAndGetBadge(fullReflectionSentence);
+          }}
+          className="w-full py-4 px-5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-base flex items-center justify-center gap-2.5 shadow-xl shadow-amber-500/25 active:scale-98 transition-all cursor-pointer font-story"
+        >
+          <Award className="w-5 h-5" />
+          <span>
+            Finish & get badge{' '}
+            <span className="font-korean text-sm font-bold">(완료하고 배지 받기)</span>
+          </span>
+        </button>
+
+        {/* Optional Story Rebuilder Button */}
+        <button
+          onClick={() => {
+            stopSpeaking();
+            onOpenStoryRebuilder();
+          }}
+          className="w-full py-3.5 px-4 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-sm flex items-center justify-center gap-2 shadow-xs active:scale-98 transition-all cursor-pointer font-story"
+        >
+          <Shuffle className="w-4 h-4 text-indigo-600" />
+          <span>
+            Rebuild the story (optional){' '}
+            <span className="font-korean text-xs font-semibold">(이야기 다시 짓기 · 선택)</span>
+          </span>
+        </button>
+
         <button
           onClick={onOpenWordBank}
           className="w-full py-3 px-4 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-sm flex items-center justify-center gap-2 border border-amber-300/80 shadow-xs transition-colors cursor-pointer"
         >
           <BookOpen className="w-4 h-4 text-amber-700" />
           <span>Review Word Bank ({savedWords.length} words saved)</span>
-        </button>
-
-        {/* Story Rebuilder Button */}
-        <button
-          onClick={onOpenStoryRebuilder}
-          className="w-full py-3.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/25 active:scale-98 transition-all cursor-pointer font-story"
-        >
-          <Shuffle className="w-5 h-5" />
-          <span>Story Rebuilder <span className="font-korean text-xs font-bold">(이야기 다시 짓기)</span></span>
         </button>
       </div>
     </div>
