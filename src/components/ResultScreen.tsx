@@ -1,19 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { EmotionType, WordBankItem } from '../types';
+import { EmotionType, ReadingFeedback, WordBankItem } from '../types';
 import { EMOTION_OPTIONS } from '../data/storyData';
-import { Award, BookOpen, Volume2, Mic, MicOff, Shuffle, CheckCircle, Heart, Play, AlertCircle } from 'lucide-react';
+import { Award, BookOpen, Volume2, Mic, MicOff, Shuffle, CheckCircle, Heart, AlertCircle, Gauge } from 'lucide-react';
 import {
+  NORMAL_SPEECH_RATE,
+  SLOW_SPEECH_RATE,
   speakText,
   stopSpeaking,
   startSpeechRecognition,
-  startAudioWithVolumeDetection,
-  validateSpeechRecording,
+  evaluateReading,
+  isSpeechRecognitionSupported,
+  isInAppBrowser,
+  isHttpsOrLocalhost,
   SpeechRecognitionController,
-  AudioRecorderController,
-  AudioRecordingResult,
 } from '../utils/speech';
 import { sounds } from '../utils/soundEffects';
-import { MaxDog } from './MaxDog';
 import { StoryIllustration } from './StoryIllustration';
 
 interface ResultScreenProps {
@@ -23,6 +24,8 @@ interface ResultScreenProps {
   sentencesReadCount: number;
   totalSentencesCount: number;
   badgeCount: number;
+  recordSaved?: boolean;
+  onFeelingSentenceChange?: (sentence: string) => void;
   onOpenWordBank: () => void;
   onOpenStoryRebuilder: () => void;
 }
@@ -34,6 +37,8 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
   sentencesReadCount,
   totalSentencesCount,
   badgeCount,
+  recordSaved = false,
+  onFeelingSentenceChange,
   onOpenWordBank,
   onOpenStoryRebuilder,
 }) => {
@@ -42,30 +47,43 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
     EMOTION_OPTIONS[0].becauseOptions[0]
   );
 
-  // Recording state for reflection sentence
-  const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [hasRecordedSuccessfully, setHasRecordedSuccessfully] = useState<boolean>(false);
-  const [studentAudioBlobUrl, setStudentAudioBlobUrl] = useState<string | null>(null);
+  // Speech recognition state (no MediaRecorder, no audio saving)
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+  const [interimTranscript, setInterimTranscript] = useState<string>('');
+  const [reflectionFeedback, setReflectionFeedback] = useState<ReadingFeedback | null>(null);
   const [isPlayingModel, setIsPlayingModel] = useState<boolean>(false);
-  const [isPlayingStudent, setIsPlayingStudent] = useState<boolean>(false);
-  const [silenceError, setSilenceError] = useState<boolean>(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(NORMAL_SPEECH_RATE);
+  const [noSpeechError, setNoSpeechError] = useState<boolean>(false);
+  const [micPermissionDenied, setMicPermissionDenied] = useState<boolean>(false);
+  const [manyDifferCount, setManyDifferCount] = useState<number>(0);
+
+  const inAppBrowser = isInAppBrowser();
+  const speechSupported = isSpeechRecognitionSupported();
+  const httpsOk = isHttpsOrLocalhost();
 
   const recognitionRef = useRef<SpeechRecognitionController | null>(null);
-  const audioRecorderRef = useRef<AudioRecorderController | null>(null);
-  const studentAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const latestTranscriptRef = useRef<string>('');
+  const sessionHandledRef = useRef<boolean>(false);
 
   const activeEmotionOption =
     EMOTION_OPTIONS.find((e) => e.type === selectedEmotion) || EMOTION_OPTIONS[0];
 
   const fullReflectionSentence = `I felt ${activeEmotionOption.label} because ${selectedBecause}`;
 
-  // Reset recording state whenever user changes emoji or chip
-  const resetRecordingState = () => {
+  const resetListeningState = () => {
     stopSpeaking();
-    setHasRecordedSuccessfully(false);
-    setStudentAudioBlobUrl(null);
-    setSilenceError(false);
+    setIsPlayingModel(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+    setInterimTranscript('');
+    setReflectionFeedback(null);
+    setNoSpeechError(false);
+    setMicPermissionDenied(false);
+    setManyDifferCount(0);
   };
 
   const handleSelectEmotion = (type: EmotionType) => {
@@ -73,128 +91,120 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
     const option = EMOTION_OPTIONS.find((e) => e.type === type);
     if (option) {
       setSelectedBecause(option.becauseOptions[0]);
+      onFeelingSentenceChange?.(`I felt ${option.label} because ${option.becauseOptions[0]}`);
     }
-    resetRecordingState();
+    resetListeningState();
   };
 
   const handleSelectBecause = (becauseText: string) => {
     setSelectedBecause(becauseText);
-    resetRecordingState();
+    onFeelingSentenceChange?.(`I felt ${activeEmotionOption.label} because ${becauseText}`);
+    resetListeningState();
   };
 
   useEffect(() => {
     return () => {
       stopSpeaking();
-      if (recognitionRef.current) recognitionRef.current.stop();
+      if (recognitionRef.current) recognitionRef.current.abort();
     };
   }, []);
 
-  const handleStartRecording = async () => {
-    stopSpeaking();
-    setSilenceError(false);
-    latestTranscriptRef.current = '';
-
-    try {
-      audioRecorderRef.current = await startAudioWithVolumeDetection();
-    } catch (e) {
-      console.warn('Microphone start error in reflection:', e);
-      setSilenceError(true);
-      return;
-    }
-
-    setIsRecording(true);
-    sounds.playRecordStart();
-
-    recognitionRef.current = startSpeechRecognition({
-      onInterim: (text) => {
-        latestTranscriptRef.current = text;
-      },
-      onFinal: (text) => {
-        latestTranscriptRef.current = text;
-        finishRecording(text);
-      },
-      onError: () => {},
-      onEnd: () => {},
-    });
-  };
-
-  const handleStopRecording = async () => {
-    let finalTrans = latestTranscriptRef.current;
-    if (recognitionRef.current) {
-      try {
-        finalTrans = await recognitionRef.current.stop();
-      } catch {}
-    }
-    finishRecording(finalTrans || latestTranscriptRef.current);
-  };
-
-  const finishRecording = async (transcript: string) => {
-    if (!isRecording) return;
-    sounds.playRecordStop();
-    setIsRecording(false);
-
-    let audioResult: AudioRecordingResult = {
-      blob: null,
-      blobUrl: null,
-      maxVolume: 0,
-      averageVolume: 0,
-      noiseFloor: 0.01,
-      voiceDurationMs: 0,
-      durationMs: 0,
-      hasSound: false,
-    };
-    if (audioRecorderRef.current) {
-      try {
-        audioResult = await audioRecorderRef.current.stop();
-      } catch (e) {
-        console.warn('Audio recorder stop error:', e);
-      }
-    }
-
-    const validation = validateSpeechRecording({
-      transcript,
-      durationMs: audioResult.durationMs,
-      maxVolume: audioResult.maxVolume,
-      noiseFloor: audioResult.noiseFloor,
-      voiceDurationMs: audioResult.voiceDurationMs,
-      recognitionSupported: recognitionRef.current?.isSupported() ?? true,
-      recognitionError: recognitionRef.current?.getError(),
-    });
-
-    if (!validation.isValid) {
-      setSilenceError(true);
-      setHasRecordedSuccessfully(false);
-      setStudentAudioBlobUrl(null);
-      return;
-    }
-
-    sounds.playSuccessChime();
-    setHasRecordedSuccessfully(true);
-    setStudentAudioBlobUrl(audioResult.blobUrl);
-
-    // AI model reads the completed sentence aloud
-    handlePlayAISpeech();
-  };
-
-  const handlePlayAISpeech = () => {
+  const handlePlayAISpeech = (rate: number = playbackRate) => {
     setIsPlayingModel(true);
     speakText(fullReflectionSentence, {
-      rate: 0.85,
+      rate,
       onEnd: () => setIsPlayingModel(false),
     });
   };
 
-  const handlePlayStudentAudio = () => {
-    if (!studentAudioBlobUrl) return;
-    if (studentAudioPlayerRef.current) {
-      studentAudioPlayerRef.current.pause();
-    }
-    const audio = new Audio(studentAudioBlobUrl);
-    studentAudioPlayerRef.current = audio;
-    setIsPlayingStudent(true);
-    audio.onended = () => setIsPlayingStudent(false);
-    audio.play().catch(() => setIsPlayingStudent(false));
+  const handleStartListening = () => {
+    if (isPlayingModel || isListening || !speechSupported) return;
+
+    stopSpeaking();
+    setIsPlayingModel(false);
+    setNoSpeechError(false);
+    setMicPermissionDenied(false);
+    setInterimTranscript('');
+    latestTranscriptRef.current = '';
+    sessionHandledRef.current = false;
+
+    setIsListening(true);
+    sounds.playRecordStart();
+
+    recognitionRef.current = startSpeechRecognition({
+      onInterim: (text) => {
+        setInterimTranscript(text);
+        latestTranscriptRef.current = text;
+      },
+      onFinal: (text, error) => {
+        setInterimTranscript(text);
+        latestTranscriptRef.current = text;
+        finishListening(text, error);
+      },
+      onError: (err) => {
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setMicPermissionDenied(true);
+        }
+      },
+      onEnd: () => {},
+    });
   };
+
+  const handleStopListening = async () => {
+    if (!isListening) return;
+    let finalTrans = latestTranscriptRef.current;
+    let err: string | null = null;
+    if (recognitionRef.current) {
+      try {
+        finalTrans = await recognitionRef.current.stop();
+        err = recognitionRef.current.getError();
+      } catch {}
+    }
+    finishListening(finalTrans || latestTranscriptRef.current, err);
+  };
+
+  const finishListening = async (transcript: string, recognitionError: string | null) => {
+    if (sessionHandledRef.current) return;
+    sessionHandledRef.current = true;
+
+    sounds.playRecordStop();
+    setIsListening(false);
+
+    if (recognitionError === 'not-allowed' || recognitionError === 'service-not-allowed') {
+      setMicPermissionDenied(true);
+      return;
+    }
+
+    if (recognitionError === 'not_supported') {
+      return;
+    }
+
+    setIsEvaluating(true);
+    const feedback = await evaluateReading(fullReflectionSentence, (transcript || '').trim(), []);
+    setIsEvaluating(false);
+
+    if (feedback.situation === 'no_speech') {
+      setNoSpeechError(true);
+      setReflectionFeedback(null);
+      return;
+    }
+
+    setReflectionFeedback(feedback);
+
+    if (feedback.situation === 'success') {
+      sounds.playSuccessChime();
+      setManyDifferCount(0);
+      handlePlayAISpeech(NORMAL_SPEECH_RATE);
+    } else if (feedback.situation === 'almost') {
+      handlePlayAISpeech(NORMAL_SPEECH_RATE);
+    } else {
+      const nextCount = manyDifferCount + 1;
+      setManyDifferCount(nextCount);
+      handlePlayAISpeech(nextCount >= 2 ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE);
+    }
+  };
+
+  const micDisabled = isPlayingModel || !speechSupported;
 
   return (
     <div className="flex-1 flex flex-col justify-between max-w-lg mx-auto w-full px-3 py-3 sm:px-5 overflow-y-auto">
@@ -214,7 +224,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
       {/* Celebration Heading with shared MaxDog illustration */}
       <div className="text-center space-y-2 py-1">
         <div className="w-full max-w-[280px] sm:max-w-[320px] aspect-[4/3] mx-auto rounded-3xl overflow-hidden shadow-md border-2 border-amber-300">
-        <StoryIllustration pageNumber="result" aspectRatio="4/3" />
+          <StoryIllustration pageNumber="result" aspectRatio="4/3" />
         </div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-story">
           You finished the story!
@@ -222,6 +232,12 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
         <p className="text-sm font-bold text-amber-700 font-korean">
           축하해요! 이야기 책 한 권을 멋지게 완독했어요!
         </p>
+        {recordSaved && (
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold font-korean">
+            <CheckCircle className="w-3.5 h-3.5" />
+            <span>학습 기록이 My Records에 저장되었어요!</span>
+          </div>
+        )}
       </div>
 
       {/* Summary Score Metrics */}
@@ -327,27 +343,70 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
             "{fullReflectionSentence}"
           </p>
 
-          {/* Silence warning if learner says nothing or speech is invalid */}
-          {silenceError && (
-            <div className="bg-rose-50 border border-rose-200 p-3 rounded-xl flex items-center justify-between gap-2 text-rose-700 text-xs sm:text-sm font-semibold animate-in fade-in duration-200">
-              <div className="flex items-center gap-1.5">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>I couldn't hear you. Let's try again!</span>
-              </div>
-              <button
-                onClick={handleStartRecording}
-                className="py-1.5 px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs shrink-0 cursor-pointer font-korean"
-              >
-                Record again (다시 녹음하기)
-              </button>
+          {/* Browser / In-App / HTTPS / Permission Guidance */}
+          {inAppBrowser && (
+            <div className="bg-amber-100/80 border border-amber-300 p-2.5 rounded-xl text-amber-900 text-xs font-semibold">
+              In-app browser detected (KakaoTalk / Instagram). Please open it in Chrome.
+            </div>
+          )}
+          {!speechSupported && (
+            <div className="bg-rose-50 border border-rose-200 p-2.5 rounded-xl text-rose-700 text-xs font-semibold">
+              Please open it in Chrome. (현재 브라우저는 음성 인식을 지원하지 않아요.)
+            </div>
+          )}
+          {!httpsOk && (
+            <div className="bg-amber-100/80 border border-amber-300 p-2.5 rounded-xl text-amber-900 text-xs font-semibold">
+              HTTPS connection is required for the microphone to work.
+            </div>
+          )}
+          {micPermissionDenied && (
+            <div className="bg-amber-100/80 border border-amber-300 p-2.5 rounded-xl text-amber-900 text-xs font-semibold font-korean">
+              마이크 권한이 거부되었어요. 브라우저 설정에서 마이크 권한을 허용한 뒤 다시 시도해보세요.
             </div>
           )}
 
-          {/* Recording / Playback actions for reflection sentence */}
+          {/* Live Listening Pulse */}
+          {isListening && (
+            <div className="bg-white/90 border border-amber-300 rounded-xl p-2.5 text-center space-y-1 animate-pulse">
+              <p className="text-xs font-bold text-rose-600 font-korean">
+                Listening... 문장을 소리 내어 읽어보세요!
+              </p>
+              {interimTranscript && (
+                <p className="text-sm font-story text-slate-700 italic">"{interimTranscript}"</p>
+              )}
+            </div>
+          )}
+
+          {isEvaluating && (
+            <p className="text-xs text-amber-800 font-medium text-center">
+              ✨ 읽은 문장을 확인하고 있어요...
+            </p>
+          )}
+
+          {/* No speech warning */}
+          {noSpeechError && !isListening && (
+            <div className="bg-rose-50 border border-rose-200 p-3 rounded-xl space-y-1 text-rose-700 text-xs sm:text-sm font-semibold animate-in fade-in duration-200">
+              <div className="flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>I couldn't hear you clearly! Tap the mic and try again.</span>
+              </div>
+              <p className="text-xs font-korean">목소리를 듣지 못했어요! 마이크를 누르고 다시 말해봐요.</p>
+            </div>
+          )}
+
+          {/* Feedback message */}
+          {reflectionFeedback && !isListening && !noSpeechError && (
+            <div className="bg-white border border-amber-200 p-3 rounded-xl space-y-1 text-xs sm:text-sm animate-in fade-in duration-200">
+              <p className="font-bold text-slate-800">{reflectionFeedback.feedbackMessage}</p>
+              <p className="text-xs text-amber-800 font-korean">💡 {reflectionFeedback.koreanTip}</p>
+            </div>
+          )}
+
+          {/* Speech recognition & model playback actions */}
           <div className="flex items-center gap-2 pt-1 flex-wrap">
-            {isRecording ? (
+            {isListening ? (
               <button
-                onClick={handleStopRecording}
+                onClick={handleStopListening}
                 className="py-2.5 px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs flex items-center gap-2 shadow-md active:scale-95 transition-all font-korean cursor-pointer"
               >
                 <MicOff className="w-4 h-4 animate-bounce" />
@@ -355,19 +414,28 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
               </button>
             ) : (
               <button
-                onClick={handleStartRecording}
-                className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-2 shadow-md shadow-amber-500/20 active:scale-95 transition-all font-korean cursor-pointer"
+                onClick={handleStartListening}
+                disabled={micDisabled}
+                className={`py-2.5 px-4 rounded-xl font-bold text-xs flex items-center gap-2 transition-all font-korean ${
+                  micDisabled
+                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                    : 'bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/20 active:scale-95 cursor-pointer'
+                }`}
               >
                 <Mic className="w-4 h-4" />
                 <span>
-                  {hasRecordedSuccessfully ? 'Record again (다시 녹음)' : 'Read Sentence Aloud (문장 소리 내어 읽기)'}
+                  {isPlayingModel
+                    ? '재생 중...'
+                    : reflectionFeedback?.situation === 'success'
+                      ? 'Read again (다시 읽기)'
+                      : 'Read Sentence Aloud (문장 소리 내어 읽기)'}
                 </span>
               </button>
             )}
 
             {/* Model AI speech button */}
             <button
-              onClick={handlePlayAISpeech}
+              onClick={() => handlePlayAISpeech(playbackRate)}
               className={`py-2.5 px-3.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border font-korean cursor-pointer ${
                 isPlayingModel
                   ? 'bg-amber-600 text-white border-amber-600'
@@ -379,21 +447,23 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
               <span>{isPlayingModel ? '재생 중...' : '올바른 발음 확인'}</span>
             </button>
 
-            {/* Student's own voice playback */}
-            {hasRecordedSuccessfully && studentAudioBlobUrl && (
-              <button
-                onClick={handlePlayStudentAudio}
-                className={`py-2.5 px-3.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border cursor-pointer ${
-                  isPlayingStudent
-                    ? 'bg-slate-800 text-white border-slate-800'
-                    : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-                title="내 녹음 듣기"
-              >
-                <Play className="w-4 h-4 text-emerald-600" />
-                <span>{isPlayingStudent ? '재생 중...' : 'Listen to my voice'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() =>
+                setPlaybackRate((prev) =>
+                  prev === NORMAL_SPEECH_RATE ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE
+                )
+              }
+              className={`py-2.5 px-2.5 rounded-xl font-bold text-xs flex items-center gap-1 border transition-colors cursor-pointer ${
+                playbackRate === SLOW_SPEECH_RATE
+                  ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+              title="읽기 속도 전환 (보통 0.9 / 느리게 0.7)"
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              <span>{playbackRate === SLOW_SPEECH_RATE ? '0.7x' : '0.9x'}</span>
+            </button>
           </div>
         </div>
       </div>

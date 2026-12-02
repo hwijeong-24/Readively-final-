@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { StoryPage, WordDefinition, ReadingFeedback, StorySentence } from '../types';
-import { Mic, MicOff, Volume2, ArrowLeft, ArrowRight, Star, RotateCcw, Play, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Mic, MicOff, Volume2, ArrowLeft, ArrowRight, Star, RotateCcw, CheckCircle2, AlertCircle, Gauge } from 'lucide-react';
 import {
+  NORMAL_SPEECH_RATE,
+  SLOW_SPEECH_RATE,
   speakText,
   stopSpeaking,
   startSpeechRecognition,
-  startAudioWithVolumeDetection,
-  validateSpeechRecording,
   evaluateReading,
+  isSpeechRecognitionSupported,
+  isInAppBrowser,
+  isHttpsOrLocalhost,
   SpeechRecognitionController,
-  AudioRecorderController,
-  AudioRecordingResult,
 } from '../utils/speech';
 import { sounds } from '../utils/soundEffects';
 import { StoryIllustration } from './StoryIllustration';
@@ -22,7 +23,7 @@ interface StoryPageScreenProps {
   sentenceFeedbacks: Record<string, ReadingFeedback>;
   savedWordMap: Set<string>;
   soundEnabled: boolean;
-  onSentenceRead: (sentenceId: string, feedback: ReadingFeedback) => void;
+  onSentenceRead: (sentenceId: string, feedback: ReadingFeedback, markAsRead?: boolean) => void;
   onSelectWord: (word: WordDefinition) => void;
   onNextPage: () => void;
   onPrevPage: () => void;
@@ -42,24 +43,27 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
   const [activeSentenceIndex, setActiveSentenceIndex] = useState<number>(0);
   const activeSentence: StorySentence = page.sentences[activeSentenceIndex] || page.sentences[0];
 
-  // Recording state
-  const [isRecording, setIsRecording] = useState<boolean>(false);
+  // Speech recognition & audio state (SpeechRecognition only, no MediaRecorder)
+  const [isListening, setIsListening] = useState<boolean>(false);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
   const [interimTranscript, setInterimTranscript] = useState<string>('');
   const [isPlayingModel, setIsPlayingModel] = useState<boolean>(false);
-  const [isPlayingStudent, setIsPlayingStudent] = useState<boolean>(false);
-  const [silenceDetected, setSilenceDetected] = useState<boolean>(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(NORMAL_SPEECH_RATE);
+  const [noSpeechDetected, setNoSpeechDetected] = useState<boolean>(false);
   const [micPermissionDenied, setMicPermissionDenied] = useState<boolean>(false);
+  const [manyDifferAttempts, setManyDifferAttempts] = useState<Record<string, number>>({});
+
+  // Environment checks
+  const inAppBrowser = isInAppBrowser();
+  const speechSupported = isSpeechRecognitionSupported();
+  const httpsOk = isHttpsOrLocalhost();
 
   // Controllers
   const recognitionRef = useRef<SpeechRecognitionController | null>(null);
-  const audioRecorderRef = useRef<AudioRecorderController | null>(null);
-  const studentAudioRef = useRef<HTMLAudioElement | null>(null);
   const latestTranscriptRef = useRef<string>('');
-  const recordingTargetIndexRef = useRef<number>(0);
+  const listeningTargetIndexRef = useRef<number>(0);
+  const sessionHandledRef = useRef<boolean>(false);
 
-  // Check if all sentences on this page have been read
-  const allSentencesRead = page.sentences.every((s) => readSentenceIds.has(s.id));
   const currentSentenceFeedback = sentenceFeedbacks[activeSentence.id];
 
   // Identify next unread sentence index
@@ -70,198 +74,197 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
   // Reset audio & select first unread sentence on page change
   useEffect(() => {
     stopSpeaking();
-    if (studentAudioRef.current) {
-      studentAudioRef.current.pause();
+    setIsPlayingModel(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
     }
+    setIsListening(false);
+
     const firstUnread = page.sentences.findIndex((s) => !readSentenceIds.has(s.id));
     if (firstUnread !== -1) {
       setActiveSentenceIndex(firstUnread);
-      recordingTargetIndexRef.current = firstUnread;
+      listeningTargetIndexRef.current = firstUnread;
     } else {
       setActiveSentenceIndex(0);
-      recordingTargetIndexRef.current = 0;
+      listeningTargetIndexRef.current = 0;
     }
-    setSilenceDetected(false);
+    setNoSpeechDetected(false);
     setMicPermissionDenied(false);
   }, [page.pageNumber]);
 
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) recognitionRef.current.stop();
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
       stopSpeaking();
     };
   }, []);
 
-  // Start recording for a specific sentence index
-  const handleStartRecording = async (targetIndex = activeSentenceIndex) => {
+  const handlePlayModelReading = (text: string, rate: number = playbackRate) => {
+    setIsPlayingModel(true);
+    speakText(text, {
+      rate,
+      onEnd: () => setIsPlayingModel(false),
+    });
+  };
+
+  // Start speech recognition for a specific sentence index (SpeechRecognition only)
+  const handleStartListening = (targetIndex = activeSentenceIndex) => {
+    if (isPlayingModel || isListening || !speechSupported) return;
+
     stopSpeaking();
+    setIsPlayingModel(false);
     setActiveSentenceIndex(targetIndex);
-    recordingTargetIndexRef.current = targetIndex;
-    setSilenceDetected(false);
+    listeningTargetIndexRef.current = targetIndex;
+    setNoSpeechDetected(false);
     setMicPermissionDenied(false);
     setInterimTranscript('');
     latestTranscriptRef.current = '';
+    sessionHandledRef.current = false;
 
-    try {
-      audioRecorderRef.current = await startAudioWithVolumeDetection();
-    } catch (err: any) {
-      console.warn('Microphone permission or support issue:', err);
-      setMicPermissionDenied(true);
-      setIsRecording(false);
-      return;
-    }
-
-    setIsRecording(true);
+    setIsListening(true);
     sounds.playRecordStart();
 
-    // Start Web Speech API transcription
     recognitionRef.current = startSpeechRecognition({
       onInterim: (text) => {
         setInterimTranscript(text);
         latestTranscriptRef.current = text;
       },
-      onFinal: (text) => {
+      onFinal: (text, error) => {
         setInterimTranscript(text);
         latestTranscriptRef.current = text;
-        finishRecording(text, targetIndex);
+        finishListening(text, error, targetIndex);
       },
       onError: (err) => {
-        console.warn('Speech recognition warning:', err);
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setMicPermissionDenied(true);
+        }
       },
       onEnd: () => {
-        // Will be handled in finishRecording
+        // Handled in onFinal
       },
     });
   };
 
-  const handleStopRecording = async () => {
+  const handleStopListening = async () => {
+    if (!isListening) return;
     let finalTrans = latestTranscriptRef.current;
+    let err: string | null = null;
     if (recognitionRef.current) {
       try {
         finalTrans = await recognitionRef.current.stop();
+        err = recognitionRef.current.getError();
       } catch {}
     }
-    finishRecording(finalTrans || latestTranscriptRef.current, recordingTargetIndexRef.current);
+    finishListening(finalTrans || latestTranscriptRef.current, err, listeningTargetIndexRef.current);
   };
 
-  const finishRecording = async (transcript: string, sentenceIndex: number) => {
-    if (!isRecording) return;
+  const finishListening = async (
+    transcript: string,
+    recognitionError: string | null,
+    sentenceIndex: number
+  ) => {
+    if (sessionHandledRef.current) return;
+    sessionHandledRef.current = true;
+
     sounds.playRecordStop();
-    setIsRecording(false);
-    setIsEvaluating(true);
+    setIsListening(false);
 
-    let audioResult: AudioRecordingResult = {
-      blob: null,
-      blobUrl: null,
-      maxVolume: 0,
-      averageVolume: 0,
-      noiseFloor: 0.01,
-      voiceDurationMs: 0,
-      durationMs: 0,
-      hasSound: false,
-    };
-    if (audioRecorderRef.current) {
-      try {
-        audioResult = await audioRecorderRef.current.stop();
-      } catch (e) {
-        console.warn('Audio recorder stop error:', e);
-      }
-    }
-
-    // Call shared validation function
-    const validation = validateSpeechRecording({
-      transcript,
-      durationMs: audioResult.durationMs,
-      maxVolume: audioResult.maxVolume,
-      noiseFloor: audioResult.noiseFloor,
-      voiceDurationMs: audioResult.voiceDurationMs,
-      recognitionSupported: recognitionRef.current?.isSupported() ?? true,
-      recognitionError: recognitionRef.current?.getError(),
-    });
-
-    // When recording is INVALID:
-    // Show NO feedback or praise, play NO AI reading automatically, do NOT mark sentence as read,
-    // and do NOT enable Next button or move to next sentence.
-    if (!validation.isValid) {
-      setIsEvaluating(false);
-      setSilenceDetected(true);
+    if (recognitionError === 'not-allowed' || recognitionError === 'service-not-allowed') {
+      setMicPermissionDenied(true);
       return;
     }
 
+    if (recognitionError === 'not_supported') {
+      return;
+    }
+
+    const cleanTranscript = (transcript || '').trim();
     const target = page.sentences[sentenceIndex] || page.sentences[0];
-    // Extract key words ONLY belonging to THIS specific target sentence
-    const targetTokens = new Set(target.text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean));
-    const keyWordStrings = target.practiceWords && target.practiceWords.length > 0
-      ? target.practiceWords
-      : page.underlinedWords
-          .filter((w) => (w.matchText || w.word).toLowerCase().split(/\s+/).every(tok => targetTokens.has(tok)))
-          .map((w) => w.matchText || w.word);
-
-    const feedback = await evaluateReading(
-      target.text,
-      transcript || target.text,
-      keyWordStrings,
-      audioResult.blobUrl || undefined
+    const targetTokens = new Set(
+      target.text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean)
     );
+    const keyWordStrings =
+      target.practiceWords && target.practiceWords.length > 0
+        ? target.practiceWords
+        : page.underlinedWords
+            .filter((w) =>
+              (w.matchText || w.word)
+                .toLowerCase()
+                .split(/\s+/)
+                .every((tok) => targetTokens.has(tok))
+            )
+            .map((w) => w.matchText || w.word);
 
-    // Strictly ensure practice words belong to this sentence or use fixed practice words
+    setIsEvaluating(true);
+    const feedback = await evaluateReading(target.text, cleanTranscript, keyWordStrings);
+
+    // Strictly preserve fixed practice words per sentence without overwriting Section 7 Korean feedback
     if (target.practiceWords && target.practiceWords.length > 0) {
       feedback.practiceWords = target.practiceWords;
-      feedback.koreanTip = `"${target.practiceWords.join(', ')}" 발음에 유의하며 큰 소리로 따라 해보세요!`;
     } else {
       const sanitizedPracticeWords = (feedback.practiceWords || []).filter((w) =>
-        w.toLowerCase().split(/\s+/).every(tok => targetTokens.has(tok))
+        w
+          .toLowerCase()
+          .split(/\s+/)
+          .every((tok) => targetTokens.has(tok))
       );
-      feedback.practiceWords = sanitizedPracticeWords.length > 0
-        ? sanitizedPracticeWords.slice(0, 2)
-        : keyWordStrings.slice(0, 2);
+      feedback.practiceWords =
+        sanitizedPracticeWords.length > 0
+          ? sanitizedPracticeWords.slice(0, 2)
+          : keyWordStrings.slice(0, 2);
     }
 
     setIsEvaluating(false);
     setActiveSentenceIndex(sentenceIndex);
-    onSentenceRead(target.id, feedback);
 
-    // Auto-play model reading of ONLY current sentence
-    handlePlayModelReading(target.text);
-  };
-
-  const handlePlayModelReading = (text: string) => {
-    setIsPlayingModel(true);
-    speakText(text, {
-      rate: 0.85,
-      onEnd: () => setIsPlayingModel(false),
-    });
-  };
-
-  const handlePlayStudentAudio = (url?: string) => {
-    if (!url) return;
-    if (studentAudioRef.current) {
-      studentAudioRef.current.pause();
+    if (feedback.situation === 'no_speech') {
+      setNoSpeechDetected(true);
+      return;
     }
-    const audio = new Audio(url);
-    studentAudioRef.current = audio;
-    setIsPlayingStudent(true);
-    audio.onended = () => setIsPlayingStudent(false);
-    audio.play().catch(() => setIsPlayingStudent(false));
+
+    if (feedback.situation === 'success') {
+      setManyDifferAttempts((prev) => ({ ...prev, [target.id]: 0 }));
+      onSentenceRead(target.id, feedback, true);
+      handlePlayModelReading(target.text, NORMAL_SPEECH_RATE);
+    } else if (feedback.situation === 'almost') {
+      onSentenceRead(target.id, feedback, false);
+      handlePlayModelReading(target.text, NORMAL_SPEECH_RATE);
+    } else {
+      // Many words differ: play at normal rate 0.9 on 1st try, slow rate 0.7 from 2nd try on
+      const nextAttempt = (manyDifferAttempts[target.id] || 0) + 1;
+      setManyDifferAttempts((prev) => ({ ...prev, [target.id]: nextAttempt }));
+      onSentenceRead(target.id, feedback, false);
+      const rateToPlay = nextAttempt >= 2 ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE;
+      handlePlayModelReading(target.text, rateToPlay);
+    }
   };
 
   // Render sentence with clickable underlined words (supports multi-word phrases like "jumps in")
   const renderSentenceWithUnderlinedWords = (sentence: StorySentence, isActive: boolean) => {
     const text = sentence.text;
-    
-    // Sort words by phrase length descending so multi-word phrases match first
+
     const sortedDefs = [...page.underlinedWords].sort(
       (a, b) => (b.matchText || b.word).length - (a.matchText || a.word).length
     );
 
-    // Escape regex special chars and build word/phrase pattern
     const pattern = sortedDefs
       .map((w) => (w.matchText || w.word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       .join('|');
 
     if (!pattern) {
       return (
-        <p className={`text-lg sm:text-xl leading-relaxed font-story transition-all ${isActive ? 'text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-700'}`}>
+        <p
+          className={`text-lg sm:text-xl leading-relaxed font-story transition-all ${
+            isActive ? 'text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
           {text}
         </p>
       );
@@ -326,6 +329,8 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     );
   };
 
+  const micDisabled = isPlayingModel || !speechSupported;
+
   return (
     <div className="flex-1 flex flex-col justify-between max-w-lg mx-auto w-full px-3 py-2 sm:px-4">
       {/* Top half: Picture book illustration with shared MaxDog drawing */}
@@ -343,9 +348,11 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
               <div
                 key={sent.id}
                 onClick={() => {
-                  if (!isRecording) {
+                  if (!isListening) {
+                    stopSpeaking();
+                    setIsPlayingModel(false);
                     setActiveSentenceIndex(index);
-                    setSilenceDetected(false);
+                    setNoSpeechDetected(false);
                   }
                 }}
                 className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
@@ -370,40 +377,107 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
           })}
         </div>
 
-        {/* Listen button located inside the bottom text area below story sentences */}
-        <div className="flex items-center justify-between px-1">
-          <button
-            onClick={() => handlePlayModelReading(activeSentence.text)}
-            className="px-3.5 py-1.5 rounded-xl bg-amber-100/90 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs active:scale-95 cursor-pointer"
-            title="선택한 문장을 원어민 음성으로 듣기"
-          >
-            <Volume2 className="w-4 h-4 text-amber-700" />
-            <span>Listen to Sentence (문장 듣기)</span>
-          </button>
+        {/* Listen button & speed toggle (normal 0.9 / slow 0.7) */}
+        <div className="flex items-center justify-between px-1 gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => handlePlayModelReading(activeSentence.text, playbackRate)}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-100/90 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs active:scale-95 cursor-pointer"
+              title="선택한 문장을 원어민 음성으로 듣기"
+            >
+              <Volume2 className="w-4 h-4 text-amber-700" />
+              <span>{isPlayingModel ? 'Playing...' : 'Listen to Sentence (문장 듣기)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPlaybackRate((prev) =>
+                  prev === NORMAL_SPEECH_RATE ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE
+                )
+              }
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border transition-colors cursor-pointer ${
+                playbackRate === SLOW_SPEECH_RATE
+                  ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+              title="읽기 속도 전환 (보통 0.9 / 느리게 0.7)"
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              <span>{playbackRate === SLOW_SPEECH_RATE ? '0.7x 느리게' : '0.9x 보통'}</span>
+            </button>
+          </div>
           {page.sentences.length > 1 && (
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
-              <span>Sentence {activeSentenceIndex + 1} of {page.sentences.length}</span>
+            <div className="flex items-center gap-1 text-xs text-slate-600 font-medium bg-amber-50/80 px-2.5 py-1 rounded-xl border border-amber-200/60">
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeSentenceIndex > 0 && !isListening) {
+                    stopSpeaking();
+                    setIsPlayingModel(false);
+                    setActiveSentenceIndex(activeSentenceIndex - 1);
+                    setNoSpeechDetected(false);
+                  }
+                }}
+                disabled={activeSentenceIndex === 0 || isListening}
+                className="p-1 rounded hover:bg-amber-200/60 disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed transition-colors"
+                title="이전 문장"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="font-semibold text-slate-700 px-0.5">
+                Sentence {activeSentenceIndex + 1} of {page.sentences.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeSentenceIndex < page.sentences.length - 1 && !isListening) {
+                    stopSpeaking();
+                    setIsPlayingModel(false);
+                    setActiveSentenceIndex(activeSentenceIndex + 1);
+                    setNoSpeechDetected(false);
+                  }
+                }}
+                disabled={activeSentenceIndex >= page.sentences.length - 1 || isListening}
+                className="p-1 rounded hover:bg-amber-200/60 disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed transition-colors"
+                title="다음 문장"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
         </div>
 
-        {/* Silence Detection Alert with clearly visible Record again button */}
-        {silenceDetected && !isRecording && (
-          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-center space-y-2.5 animate-in fade-in duration-200">
-            <div className="flex items-center justify-center gap-1.5 text-rose-700 font-bold text-sm sm:text-base">
-              <AlertCircle className="w-5 h-5 shrink-0" />
-              <span>I couldn't hear you. Let's try again!</span>
+        {/* Browser / In-App / HTTPS Guidance Messages */}
+        {inAppBrowser && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-center space-y-1 animate-in fade-in duration-200">
+            <div className="flex items-center justify-center gap-1.5 text-amber-900 font-bold text-xs sm:text-sm">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>In-app browser detected (KakaoTalk / Instagram). Please open it in Chrome.</span>
             </div>
-            <p className="text-xs sm:text-sm text-rose-700 font-korean">
-              소리가 들리지 않았어요. 마이크에 대고 문장을 또박또박 읽어볼까요?
+            <p className="text-xs text-amber-800 font-korean leading-relaxed">
+              카카오톡이나 인스타그램 등 인앱 브라우저에서는 마이크가 작동하지 않을 수 있어요. 외부 브라우저(Chrome)로 열어주세요.
             </p>
-            <button
-              onClick={() => handleStartRecording(activeSentenceIndex)}
-              className="py-2.5 px-5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs sm:text-sm inline-flex items-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer font-korean"
-            >
-              <Mic className="w-4 h-4" />
-              <span>Record again (다시 녹음하기)</span>
-            </button>
+          </div>
+        )}
+
+        {!speechSupported && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 text-center space-y-1 animate-in fade-in duration-200">
+            <div className="flex items-center justify-center gap-1.5 text-rose-700 font-bold text-xs sm:text-sm">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>Please open it in Chrome.</span>
+            </div>
+            <p className="text-xs text-rose-700 font-korean">
+              현재 브라우저는 음성 인식을 지원하지 않아요. Chrome 브라우저에서 열어주세요.
+            </p>
+          </div>
+        )}
+
+        {!httpsOk && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 text-center space-y-1 animate-in fade-in duration-200">
+            <div className="flex items-center justify-center gap-1.5 text-amber-900 font-bold text-xs">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>HTTPS connection is required for the microphone to work.</span>
+            </div>
           </div>
         )}
 
@@ -415,20 +489,50 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
               <span>Microphone Access Needed (마이크 권한 필요)</span>
             </div>
             <p className="text-xs sm:text-sm text-amber-800 font-korean leading-relaxed">
-              브라우저 상단의 마이크 권한을 허용해주세요. 권한을 켠 뒤 아래 버튼을 눌러보세요.
+              마이크 권한이 거부되었어요. 브라우저 주소창 옆 아이콘에서 마이크 권한을 허용한 뒤 다시 시도해보세요.
             </p>
             <button
-              onClick={() => handleStartRecording(activeSentenceIndex)}
-              className="py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs sm:text-sm inline-flex items-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer font-korean"
+              onClick={() => handleStartListening(activeSentenceIndex)}
+              disabled={micDisabled}
+              className={`py-2.5 px-5 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 shadow-md transition-all font-korean ${
+                micDisabled
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                  : 'bg-amber-500 hover:bg-amber-600 text-white active:scale-95 cursor-pointer'
+              }`}
             >
               <Mic className="w-4 h-4" />
-              <span>Record again (다시 시도하기)</span>
+              <span>Try again (다시 시도하기)</span>
             </button>
           </div>
         )}
 
-        {/* AI Reading Coach Panel (Per-sentence, large readable text) */}
-        {currentSentenceFeedback && !isRecording && !silenceDetected && (
+        {/* No Speech Recognized Alert */}
+        {noSpeechDetected && !isListening && !micPermissionDenied && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-center space-y-2.5 animate-in fade-in duration-200">
+            <div className="flex items-center justify-center gap-1.5 text-rose-700 font-bold text-sm sm:text-base">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <span>I couldn't hear you clearly! Tap the mic and try again.</span>
+            </div>
+            <p className="text-xs sm:text-sm text-rose-700 font-korean">
+              목소리를 듣지 못했어요! 마이크를 누르고 다시 말해봐요.
+            </p>
+            <button
+              onClick={() => handleStartListening(activeSentenceIndex)}
+              disabled={micDisabled}
+              className={`py-2.5 px-5 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center gap-2 shadow-md transition-all font-korean ${
+                micDisabled
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                  : 'bg-rose-500 hover:bg-rose-600 text-white active:scale-95 cursor-pointer'
+              }`}
+            >
+              <Mic className="w-4 h-4" />
+              <span>Tap the mic (다시 말하기)</span>
+            </button>
+          </div>
+        )}
+
+        {/* AI Reading Coach Panel (Per-sentence, Section 7 feedback + model read-aloud) */}
+        {currentSentenceFeedback && !isListening && !noSpeechDetected && !micPermissionDenied && (
           <div className="bg-white rounded-2xl p-4 border border-amber-200 shadow-sm space-y-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-amber-500">
@@ -452,18 +556,23 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                 )}
               </div>
 
-              {/* Re-record button INSIDE the panel for the current sentence */}
+              {/* Try again button INSIDE the panel (disabled while model audio plays) */}
               <button
-                onClick={() => handleStartRecording(activeSentenceIndex)}
-                className="py-1.5 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold flex items-center gap-1 transition-colors active:scale-95 cursor-pointer"
-                title="이 문장 다시 녹음하기"
+                onClick={() => handleStartListening(activeSentenceIndex)}
+                disabled={micDisabled}
+                className={`py-1.5 px-3 rounded-xl border text-xs font-bold flex items-center gap-1 transition-colors ${
+                  micDisabled
+                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200 active:scale-95 cursor-pointer'
+                }`}
+                title="이 문장 다시 읽기"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
-                <span>Re-record</span>
+                <RotateCcw className={`w-3.5 h-3.5 ${micDisabled ? 'text-slate-400' : 'text-amber-600'}`} />
+                <span>Try again</span>
               </button>
             </div>
 
-            {/* Feedback message */}
+            {/* Feedback message (English) */}
             <p className="text-sm sm:text-base font-semibold text-slate-800 leading-snug">
               {currentSentenceFeedback.feedbackMessage}
             </p>
@@ -471,10 +580,18 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
             {/* Practice Words belonging strictly to this current sentence */}
             {(() => {
               const activeSentenceTokens = new Set(
-                activeSentence.text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean)
+                activeSentence.text
+                  .toLowerCase()
+                  .replace(/[^a-z0-9\s]/g, ' ')
+                  .split(/\s+/)
+                  .filter(Boolean)
               );
-              const sentenceSpecificPracticeWords = (currentSentenceFeedback.practiceWords || []).filter((word) =>
-                word.toLowerCase().split(/\s+/).every((tok) => activeSentenceTokens.has(tok))
+              const sentenceSpecificPracticeWords = (currentSentenceFeedback.practiceWords || []).filter(
+                (word) =>
+                  word
+                    .toLowerCase()
+                    .split(/\s+/)
+                    .every((tok) => activeSentenceTokens.has(tok))
               );
 
               if (sentenceSpecificPracticeWords.length === 0) return null;
@@ -485,7 +602,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                   {sentenceSpecificPracticeWords.map((word, i) => (
                     <button
                       key={i}
-                      onClick={() => speakText(word, { rate: 0.8 })}
+                      onClick={() => handlePlayModelReading(word, playbackRate)}
                       className="px-3 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg font-bold text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                     >
                       <span>{word}</span>
@@ -496,15 +613,15 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
               );
             })()}
 
-            {/* Korean Pronunciation Tip */}
+            {/* Korean Feedback */}
             <p className="text-xs sm:text-sm text-amber-900 font-korean bg-amber-50/80 p-2.5 rounded-xl leading-relaxed">
               💡 {currentSentenceFeedback.koreanTip}
             </p>
 
-            {/* Audio Comparison Controls */}
+            {/* Model Audio Playback Controls (Normal 0.9 / Slow 0.7) */}
             <div className="flex items-center gap-2 pt-1">
               <button
-                onClick={() => handlePlayModelReading(activeSentence.text)}
+                onClick={() => handlePlayModelReading(activeSentence.text, NORMAL_SPEECH_RATE)}
                 className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors font-korean cursor-pointer ${
                   isPlayingModel
                     ? 'bg-amber-600 text-white'
@@ -512,27 +629,21 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                 }`}
               >
                 <Volume2 className="w-4 h-4" />
-                <span>{isPlayingModel ? '재생 중...' : '올바른 발음 확인'}</span>
+                <span>{isPlayingModel ? '재생 중...' : '올바른 발음 듣기 (0.9x)'}</span>
               </button>
-              {currentSentenceFeedback.audioBlobUrl && (
-                <button
-                  onClick={() => handlePlayStudentAudio(currentSentenceFeedback.audioBlobUrl)}
-                  className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
-                    isPlayingStudent
-                      ? 'bg-slate-800 text-white border-slate-800'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <Play className="w-4 h-4" />
-                  <span>{isPlayingStudent ? '재생 중...' : '내 목소리 듣기'}</span>
-                </button>
-              )}
+              <button
+                onClick={() => handlePlayModelReading(activeSentence.text, SLOW_SPEECH_RATE)}
+                className="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 transition-colors font-korean cursor-pointer"
+              >
+                <Gauge className="w-4 h-4 text-indigo-600" />
+                <span>천천히 (0.7x)</span>
+              </button>
             </div>
           </div>
         )}
 
-        {/* Live Recording Pulse */}
-        {isRecording && (
+        {/* Live Listening Pulse */}
+        {isListening && (
           <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-center space-y-2 animate-pulse">
             <div className="flex items-center justify-center gap-2 text-rose-600 font-bold text-sm">
               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
@@ -548,21 +659,33 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
 
         {isEvaluating && (
           <div className="bg-white border border-amber-200 rounded-2xl p-3 text-center text-xs text-amber-800 font-medium">
-            <span>✨ AI 코치가 학생의 목소리를 분석하고 있어요...</span>
+            <span>✨ AI 코치가 읽은 문장을 확인하고 있어요...</span>
           </div>
         )}
       </div>
 
-      {/* Bottom Controls Bar (Previous, Record, Next) */}
+      {/* Bottom Controls Bar (Previous, Mic/Speak, Next) */}
       <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
-        {/* Previous Button (Hidden on page 1) */}
-        {page.pageNumber > 1 ? (
+        {/* Previous Button */}
+        {activeSentenceIndex > 0 || page.pageNumber > 1 ? (
           <button
             onClick={() => {
-              sounds.playPageFlip();
-              onPrevPage();
+              if (isListening) return;
+              stopSpeaking();
+              setIsPlayingModel(false);
+              setNoSpeechDetected(false);
+              if (activeSentenceIndex > 0) {
+                setActiveSentenceIndex((prev) => prev - 1);
+              } else if (page.pageNumber > 1) {
+                sounds.playPageFlip();
+                onPrevPage();
+              }
             }}
-            className="h-11 px-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1.5 shadow-xs active:scale-95 transition-transform cursor-pointer"
+            disabled={isListening}
+            className={`h-11 px-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1.5 shadow-xs active:scale-95 transition-transform cursor-pointer ${
+              isListening ? 'opacity-50 cursor-not-allowed' : ''
+            }`}
+            title={activeSentenceIndex > 0 ? '이전 문장으로 이동' : '이전 페이지로 이동'}
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Previous</span>
@@ -571,71 +694,94 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
           <div className="w-20" />
         )}
 
-        {/* Center CTA Button */}
+        {/* Center Mic CTA Button (Disabled while model audio is playing) */}
         <div className="flex-1 flex justify-center">
-          {isRecording ? (
+          {isListening ? (
             <button
-              onClick={handleStopRecording}
+              onClick={handleStopListening}
               className="h-12 px-6 rounded-2xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-sm flex items-center gap-2 shadow-lg shadow-rose-500/30 active:scale-95 transition-transform cursor-pointer"
             >
               <MicOff className="w-5 h-5 animate-bounce" />
               <span>Done Reading (읽기 완료)</span>
             </button>
-          ) : silenceDetected || micPermissionDenied ? (
+          ) : noSpeechDetected || micPermissionDenied ? (
             <button
-              onClick={() => handleStartRecording(activeSentenceIndex)}
-              className="h-12 px-6 rounded-2xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-sm flex items-center gap-2 shadow-lg shadow-rose-500/25 active:scale-95 transition-all font-korean cursor-pointer"
+              onClick={() => handleStartListening(activeSentenceIndex)}
+              disabled={micDisabled}
+              className={`h-12 px-6 rounded-2xl font-bold text-sm flex items-center gap-2 transition-all font-korean ${
+                micDisabled
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  : 'bg-rose-500 hover:bg-rose-600 text-white shadow-lg shadow-rose-500/25 active:scale-95 cursor-pointer'
+              }`}
             >
               <Mic className="w-5 h-5" />
-              <span>Record again (다시 녹음하기)</span>
+              <span>Try again (다시 말하기)</span>
             </button>
           ) : readSentenceIds.has(activeSentence.id) && nextUnreadSentenceIndex !== -1 ? (
-            /* Show Record button for the next unread sentence */
             <button
-              onClick={() => handleStartRecording(nextUnreadSentenceIndex)}
-              className="h-12 px-5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm flex items-center gap-2 shadow-lg shadow-amber-500/30 active:scale-95 transition-all cursor-pointer"
+              onClick={() => handleStartListening(nextUnreadSentenceIndex)}
+              disabled={micDisabled}
+              className={`h-12 px-5 rounded-2xl font-bold text-sm flex items-center gap-2 transition-all ${
+                micDisabled
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-600 text-white shadow-lg shadow-amber-500/30 active:scale-95 cursor-pointer'
+              }`}
             >
               <Mic className="w-5 h-5" />
-              <span>Record Sentence {nextUnreadSentenceIndex + 1} (다음 문장 녹음)</span>
+              <span>Read Sentence {nextUnreadSentenceIndex + 1} (다음 문장 읽기)</span>
             </button>
           ) : (
             <button
-              onClick={() => handleStartRecording(activeSentenceIndex)}
-              className={`h-12 px-6 rounded-2xl font-bold text-sm flex items-center gap-2 shadow-lg active:scale-95 transition-all cursor-pointer ${
-                readSentenceIds.has(activeSentence.id)
-                  ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/20'
-                  : 'bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/30'
+              onClick={() => handleStartListening(activeSentenceIndex)}
+              disabled={micDisabled}
+              className={`h-12 px-6 rounded-2xl font-bold text-sm flex items-center gap-2 transition-all ${
+                micDisabled
+                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-600 text-white shadow-lg shadow-amber-500/30 active:scale-95 cursor-pointer'
               }`}
             >
               <Mic className="w-5 h-5" />
               <span>
-                {readSentenceIds.has(activeSentence.id)
-                  ? 'Re-record (다시 녹음)'
-                  : 'Record (소리 내어 읽기)'}
+                {isPlayingModel
+                  ? 'Listening to audio...'
+                  : readSentenceIds.has(activeSentence.id)
+                    ? 'Read again (다시 읽기)'
+                    : 'Read Aloud (소리 내어 읽기)'}
               </span>
             </button>
           )}
         </div>
 
-        {/* Next Button (Unlocked only after every sentence on the page is read) */}
-        <button
-          onClick={() => {
-            if (allSentencesRead && !silenceDetected && !micPermissionDenied) {
-              sounds.playPageFlip();
-              onNextPage();
-            }
-          }}
-          disabled={!allSentencesRead || silenceDetected || micPermissionDenied}
-          className={`h-11 px-4 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all ${
-            allSentencesRead && !silenceDetected && !micPermissionDenied
-              ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/20 cursor-pointer active:scale-95'
-              : 'bg-slate-100 text-slate-400 border border-slate-200/80 cursor-not-allowed'
-          }`}
-          title={allSentencesRead ? '다음 페이지로 이동' : '이 페이지의 모든 문장을 먼저 소리 내어 읽어주세요'}
-        >
-          <span>Next</span>
-          <ArrowRight className="w-4 h-4" />
-        </button>
+        {/* Next Button (Unlocked without recording/reading) */}
+        {(() => {
+          const hasNextSentence = activeSentenceIndex < page.sentences.length - 1;
+          return (
+            <button
+              onClick={() => {
+                if (isListening) return;
+                stopSpeaking();
+                setIsPlayingModel(false);
+                setNoSpeechDetected(false);
+                if (hasNextSentence) {
+                  setActiveSentenceIndex((prev) => prev + 1);
+                } else {
+                  sounds.playPageFlip();
+                  onNextPage();
+                }
+              }}
+              disabled={isListening}
+              className={`h-11 px-4 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all ${
+                isListening
+                  ? 'bg-slate-100 text-slate-400 border border-slate-200/80 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/20 cursor-pointer active:scale-95'
+              }`}
+              title={hasNextSentence ? '다음 문장으로 이동' : '다음 페이지로 이동'}
+            >
+              <span>{hasNextSentence ? 'Next Sentence' : 'Next'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          );
+        })()}
       </div>
     </div>
   );

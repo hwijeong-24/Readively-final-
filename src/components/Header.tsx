@@ -9,6 +9,8 @@ interface HeaderProps {
   isQuestion: boolean;
   isRebuilder?: boolean;
   isCatalog?: boolean;
+  isRecords?: boolean;
+  isTeacherView?: boolean;
   wordBankCount: number;
   badgeCount: number;
   soundEnabled: boolean;
@@ -25,6 +27,8 @@ export const Header: React.FC<HeaderProps> = ({
   isQuestion,
   isRebuilder = false,
   isCatalog = false,
+  isRecords = false,
+  isTeacherView = false,
   wordBankCount,
   badgeCount,
   soundEnabled,
@@ -36,7 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-amber-100/80 px-4 py-2.5 flex items-center justify-between gap-3 shadow-xs">
       {/* Left Slot: Home Button (on every screen except Cover) & Page Counter/Title */}
       <div className="flex items-center gap-2 min-w-0">
-        {!isCover && (
+        {!isCover && !isRecords && !isTeacherView && (
           <button
             onClick={onOpenHomeConfirm}
             aria-label="Home"
@@ -53,6 +57,18 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
             <span className="text-xs text-slate-400 font-medium hidden sm:inline">
               초등 5-6학년 영어 그림책
+            </span>
+          </div>
+        ) : isRecords ? (
+          <div className="flex items-center gap-1.5 truncate">
+            <span className="text-xs sm:text-sm font-bold text-amber-800 font-story truncate">
+              My Records
+            </span>
+          </div>
+        ) : isTeacherView ? (
+          <div className="flex items-center gap-1.5 truncate">
+            <span className="text-xs sm:text-sm font-bold text-indigo-800 font-story truncate">
+              Teacher View
             </span>
           </div>
         ) : isResult ? (

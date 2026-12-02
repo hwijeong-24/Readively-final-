@@ -38,14 +38,17 @@ export interface InferenceQuestion {
   explanationKr: string;
 }
 
+export type ReadingSituation = 'success' | 'almost' | 'many_differ' | 'no_speech';
+
 export interface ReadingFeedback {
+  situation?: ReadingSituation;
+  diffWord?: string;
   practiceWords: string[];
   feedbackMessage: string;
   koreanTip: string;
   rating: number;
   allWordsMatched: boolean;
   studentTranscript: string;
-  audioBlobUrl?: string;
   timestamp: number;
 }
 
@@ -73,3 +76,18 @@ export interface EmotionOption {
   labelKr: string;
   becauseOptions: string[];
 }
+
+export interface LearningRecordItem {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  dateDisplay: string;
+  inferenceScore: number;
+  inferenceTotal: number;
+  readingFirstTryCount: number;
+  readingTotalSentences: number;
+  wordsToPractice: string[];
+  feelingSentence: string;
+  createdAtMs: number;
+}
+

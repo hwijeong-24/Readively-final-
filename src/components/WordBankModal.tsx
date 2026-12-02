@@ -15,13 +15,13 @@ export const WordBankModal: React.FC<WordBankModalProps> = ({
   onClose,
 }) => {
   const handlePronounce = (word: string) => {
-    speakText(word, { rate: 0.8 });
+    speakText(word, { rate: 0.9 });
   };
 
   const handlePronounceAll = () => {
     if (savedWords.length === 0) return;
     const wordsList = savedWords.map(w => w.word).join(', ');
-    speakText(wordsList, { rate: 0.85 });
+    speakText(wordsList, { rate: 0.9 });
   };
 
   return (

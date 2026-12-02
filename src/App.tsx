@@ -4,9 +4,10 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import { Home } from 'lucide-react';
 import { WordDefinition, WordBankItem, ReadingFeedback } from './types';
-import { STORY_PAGES, INFERENCE_QUESTIONS } from './data/storyData';
+import { STORY_PAGES, INFERENCE_QUESTIONS, EMOTION_OPTIONS } from './data/storyData';
 import { Header } from './components/Header';
 import { CoverScreen } from './components/CoverScreen';
 import { StoryPageScreen } from './components/StoryPageScreen';
@@ -15,16 +16,42 @@ import { ResultScreen } from './components/ResultScreen';
 import { StoryRebuilderScreen } from './components/StoryRebuilderScreen';
 import { FinalScreen } from './components/FinalScreen';
 import { BookCatalogScreen } from './components/BookCatalogScreen';
+import { RecordsScreen } from './components/RecordsScreen';
 import { WordModal } from './components/WordModal';
 import { WordBankModal } from './components/WordBankModal';
 import { stopSpeaking } from './utils/speech';
+import {
+  auth,
+  isTeacherUser,
+  signInWithGoogle,
+  signOutUser,
+  getCachedStudentName,
+  getUserProfileName,
+  saveUserProfileName,
+  createLearningRecord,
+  updateLearningRecordFeeling,
+} from './firebase';
 
 const STORAGE_KEY = 'readively_state_v3';
 const CURRENT_STORY_ID = 'max-the-brave';
 
-type ScreenType = 'cover' | 'story' | 'question' | 'result' | 'rebuilder' | 'final' | 'catalog';
+type ScreenType =
+  | 'cover'
+  | 'story'
+  | 'question'
+  | 'result'
+  | 'rebuilder'
+  | 'final'
+  | 'catalog'
+  | 'records'
+  | 'teacher';
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [savedStudentName, setSavedStudentName] = useState<string>('');
+  const [hasSavedName, setHasSavedName] = useState<boolean>(false);
+  const [profileLoading, setProfileLoading] = useState<boolean>(false);
   const [showHomeConfirmModal, setShowHomeConfirmModal] = useState<boolean>(false);
   const [screen, setScreen] = useState<ScreenType>('cover');
   const [currentPageNum, setCurrentPageNum] = useState<number>(1);
@@ -32,9 +59,17 @@ export default function App() {
 
   // Persistence State
   const [readSentenceIds, setReadSentenceIds] = useState<Set<string>>(new Set());
+  const [attemptedSentenceIds, setAttemptedSentenceIds] = useState<Set<string>>(new Set());
+  const [firstTryCorrectSentenceIds, setFirstTryCorrectSentenceIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [pointedPracticeWords, setPointedPracticeWords] = useState<string[]>([]);
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [sentenceFeedbacks, setSentenceFeedbacks] = useState<Record<string, ReadingFeedback>>({});
   const [savedWords, setSavedWords] = useState<WordBankItem[]>([]);
-  const [questionAnswers, setQuestionAnswers] = useState<Record<string, { selectedIndex: number; isCorrect: boolean }>>({});
+  const [questionAnswers, setQuestionAnswers] = useState<
+    Record<string, { selectedIndex: number; isCorrect: boolean }>
+  >({});
   const [completedStoryIds, setCompletedStoryIds] = useState<string[]>([]);
   const [badgeCount, setBadgeCount] = useState<number>(1);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -43,6 +78,67 @@ export default function App() {
   const [activeWordPopup, setActiveWordPopup] = useState<WordDefinition | null>(null);
   const [isWordBankOpen, setIsWordBankOpen] = useState<boolean>(false);
 
+  const isTeacher = isTeacherUser(user);
+
+  // Listen to Firebase Auth state and load saved student profile name
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+      setUser(firebaseUser);
+      setAuthLoading(false);
+
+      if (!firebaseUser) {
+        setSavedStudentName('');
+        setHasSavedName(false);
+        setProfileLoading(false);
+        return;
+      }
+
+      const defaultGoogleName =
+        firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student';
+      const cached = getCachedStudentName(firebaseUser.uid);
+      if (cached) {
+        setSavedStudentName(cached);
+        setHasSavedName(true);
+      } else {
+        setSavedStudentName(defaultGoogleName);
+        setHasSavedName(false);
+      }
+
+      setProfileLoading(true);
+      try {
+        const remoteName = await getUserProfileName(firebaseUser.uid);
+        if (!active) return;
+        if (remoteName) {
+          setSavedStudentName(remoteName);
+          setHasSavedName(true);
+        } else if (!cached) {
+          setSavedStudentName(defaultGoogleName);
+          setHasSavedName(false);
+        }
+      } catch (err) {
+        console.warn('Failed to fetch user profile name:', err);
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Gate non-cover screens behind Google login and Teacher View behind teacher email
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user && screen !== 'cover') {
+      setScreen('cover');
+    } else if (screen === 'teacher' && !isTeacher) {
+      setScreen('cover');
+    }
+  }, [authLoading, user, isTeacher, screen]);
+
   // Load from localStorage on mount
   useEffect(() => {
     try {
@@ -50,6 +146,13 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.readSentenceIds) setReadSentenceIds(new Set(parsed.readSentenceIds));
+        if (parsed.attemptedSentenceIds)
+          setAttemptedSentenceIds(new Set(parsed.attemptedSentenceIds));
+        if (parsed.firstTryCorrectSentenceIds)
+          setFirstTryCorrectSentenceIds(new Set(parsed.firstTryCorrectSentenceIds));
+        if (Array.isArray(parsed.pointedPracticeWords))
+          setPointedPracticeWords(parsed.pointedPracticeWords);
+        if (parsed.activeRecordId) setActiveRecordId(parsed.activeRecordId);
         if (parsed.sentenceFeedbacks) setSentenceFeedbacks(parsed.sentenceFeedbacks);
         if (parsed.savedWords) setSavedWords(parsed.savedWords);
         if (parsed.questionAnswers) setQuestionAnswers(parsed.questionAnswers);
@@ -69,6 +172,10 @@ export default function App() {
     try {
       const stateToSave = {
         readSentenceIds: Array.from(readSentenceIds),
+        attemptedSentenceIds: Array.from(attemptedSentenceIds),
+        firstTryCorrectSentenceIds: Array.from(firstTryCorrectSentenceIds),
+        pointedPracticeWords,
+        activeRecordId,
         sentenceFeedbacks,
         savedWords,
         questionAnswers,
@@ -84,6 +191,10 @@ export default function App() {
     }
   }, [
     readSentenceIds,
+    attemptedSentenceIds,
+    firstTryCorrectSentenceIds,
+    pointedPracticeWords,
+    activeRecordId,
     sentenceFeedbacks,
     savedWords,
     questionAnswers,
@@ -96,7 +207,8 @@ export default function App() {
 
   // Derived Values
   const currentPage = STORY_PAGES.find((p) => p.pageNumber === currentPageNum) || STORY_PAGES[0];
-  const currentQuestion = INFERENCE_QUESTIONS.find((q) => q.id === currentQuestionId) || INFERENCE_QUESTIONS[0];
+  const currentQuestion =
+    INFERENCE_QUESTIONS.find((q) => q.id === currentQuestionId) || INFERENCE_QUESTIONS[0];
   const questionForPage = INFERENCE_QUESTIONS.find((q) => q.afterPage === currentPageNum);
   const savedWordSet = new Set(savedWords.map((w) => w.word.toLowerCase()));
 
@@ -107,9 +219,46 @@ export default function App() {
   // Correct questions count (only first-try correct counts towards score)
   const correctQuestionsCount = Object.values(questionAnswers).filter((a) => a.isCorrect).length;
 
-  // Sentence read handler
-  const handleSentenceRead = (sentenceId: string, feedback: ReadingFeedback) => {
-    setReadSentenceIds((prev) => new Set([...prev, sentenceId]));
+  // Sentence read handler (tracks first-try reading accuracy & words pointed out by feedback)
+  const handleSentenceRead = (
+    sentenceId: string,
+    feedback: ReadingFeedback,
+    markAsRead: boolean = true
+  ) => {
+    if (markAsRead) {
+      setReadSentenceIds((prev) => new Set([...prev, sentenceId]));
+    }
+
+    setAttemptedSentenceIds((prevAttempted) => {
+      const isFirstAttempt = !prevAttempted.has(sentenceId);
+      if (isFirstAttempt && feedback.situation === 'success') {
+        setFirstTryCorrectSentenceIds((prevCorrect) => new Set([...prevCorrect, sentenceId]));
+      }
+      return isFirstAttempt ? new Set([...prevAttempted, sentenceId]) : prevAttempted;
+    });
+
+    const wordsFromFeedback: string[] = [];
+    if (feedback.diffWord) {
+      wordsFromFeedback.push(feedback.diffWord);
+    }
+    if (Array.isArray(feedback.practiceWords)) {
+      wordsFromFeedback.push(...feedback.practiceWords);
+    }
+    if (wordsFromFeedback.length > 0) {
+      setPointedPracticeWords((prev) => {
+        const existingLower = new Set(prev.map((w) => w.toLowerCase()));
+        const next = [...prev];
+        for (const w of wordsFromFeedback) {
+          const clean = w.trim();
+          if (clean && !existingLower.has(clean.toLowerCase())) {
+            existingLower.add(clean.toLowerCase());
+            next.push(clean);
+          }
+        }
+        return next;
+      });
+    }
+
     setSentenceFeedbacks((prev) => ({
       ...prev,
       [sentenceId]: feedback,
@@ -120,7 +269,9 @@ export default function App() {
   const handleToggleWordBank = (wordDef: WordDefinition) => {
     const isAlreadySaved = savedWordSet.has(wordDef.word.toLowerCase());
     if (isAlreadySaved) {
-      setSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== wordDef.word.toLowerCase()));
+      setSavedWords((prev) =>
+        prev.filter((w) => w.word.toLowerCase() !== wordDef.word.toLowerCase())
+      );
     } else {
       const newItem: WordBankItem = {
         ...wordDef,
@@ -147,13 +298,44 @@ export default function App() {
     });
   };
 
-  // Mark story as completed and award badge (only on first completion)
+  // Mark story as completed, save Firestore learning record, and award badge
   const completeStoryAndAwardBadge = () => {
     if (!completedStoryIds.includes(CURRENT_STORY_ID)) {
       setCompletedStoryIds((prev) => [...prev, CURRENT_STORY_ID]);
       setBadgeCount((prev) => prev + 1);
     }
+
+    if (user && !activeRecordId) {
+      const recordId = `rec_${user.uid.slice(0, 12)}_${Date.now()}`;
+      const defaultFeeling = `I felt ${EMOTION_OPTIONS[0].label} because ${EMOTION_OPTIONS[0].becauseOptions[0]}`;
+      const dateDisplay = new Date().toLocaleDateString('en-CA');
+      const studentName =
+        savedStudentName || user.displayName || user.email?.split('@')[0] || 'Student';
+
+      setActiveRecordId(recordId);
+      createLearningRecord(recordId, {
+        studentUid: user.uid,
+        studentName,
+        dateDisplay,
+        inferenceScore: correctQuestionsCount,
+        inferenceTotal: INFERENCE_QUESTIONS.length,
+        readingFirstTryCount: firstTryCorrectSentenceIds.size,
+        readingTotalSentences: totalSentencesCount,
+        wordsToPractice: pointedPracticeWords,
+        feelingSentence: defaultFeeling,
+      }).catch((err) => {
+        console.warn('Failed to save learning record:', err);
+      });
+    }
+
     setScreen('result');
+  };
+
+  const handleFeelingSentenceChange = (sentence: string) => {
+    if (!user || !activeRecordId) return;
+    updateLearningRecordFeeling(activeRecordId, sentence).catch((err) => {
+      console.warn('Failed to update feeling sentence:', err);
+    });
   };
 
   // Navigation: Next Page button on Story Page
@@ -192,12 +374,20 @@ export default function App() {
     }
   };
 
-  // Restart current story from Cover screen
-  const handleRestartStory = () => {
+  const resetReadingSession = () => {
     setCurrentPageNum(1);
     setReadSentenceIds(new Set());
+    setAttemptedSentenceIds(new Set());
+    setFirstTryCorrectSentenceIds(new Set());
+    setPointedPracticeWords([]);
+    setActiveRecordId(null);
     setSentenceFeedbacks({});
     setQuestionAnswers({});
+  };
+
+  // Restart current story from Cover screen
+  const handleRestartStory = () => {
+    resetReadingSession();
     setScreen('cover');
   };
 
@@ -205,10 +395,13 @@ export default function App() {
   const handleConfirmHome = () => {
     setShowHomeConfirmModal(false);
     stopSpeaking();
-    setCurrentPageNum(1);
-    setReadSentenceIds(new Set());
-    setSentenceFeedbacks({});
-    setQuestionAnswers({});
+    resetReadingSession();
+    setScreen('cover');
+  };
+
+  const handleSignOut = async () => {
+    stopSpeaking();
+    await signOutUser();
     setScreen('cover');
   };
 
@@ -223,6 +416,8 @@ export default function App() {
         isQuestion={screen === 'question'}
         isRebuilder={screen === 'rebuilder'}
         isCatalog={screen === 'catalog'}
+        isRecords={screen === 'records'}
+        isTeacherView={screen === 'teacher' && isTeacher}
         wordBankCount={savedWords.length}
         badgeCount={badgeCount}
         soundEnabled={soundEnabled}
@@ -235,15 +430,65 @@ export default function App() {
       <main className="flex-1 flex flex-col items-center justify-center">
         {screen === 'cover' && (
           <CoverScreen
+            user={user}
+            authLoading={authLoading}
+            isTeacher={isTeacher}
+            studentName={
+              savedStudentName ||
+              user?.displayName ||
+              user?.email?.split('@')[0] ||
+              'Student'
+            }
+            hasSavedName={hasSavedName}
+            profileLoading={profileLoading}
+            onSaveName={async (newName) => {
+              if (!user) return;
+              const saved = await saveUserProfileName(user.uid, newName);
+              setSavedStudentName(saved);
+              setHasSavedName(true);
+            }}
+            onSignIn={async () => {
+              await signInWithGoogle();
+            }}
+            onSignOut={handleSignOut}
             onOpenBook={() => {
+              if (!user) return;
               setScreen('story');
               setCurrentPageNum(1);
+            }}
+            onOpenMyRecords={() => {
+              if (!user) return;
+              setScreen('records');
+            }}
+            onOpenTeacherView={() => {
+              if (user && isTeacher) {
+                setScreen('teacher');
+              }
             }}
             wordBankCount={savedWords.length}
           />
         )}
 
-        {screen === 'story' && (
+        {(screen === 'records' || screen === 'teacher') && user && (
+          <RecordsScreen
+            mode={screen === 'teacher' && isTeacher ? 'teacher' : 'my'}
+            user={user}
+            studentName={
+              savedStudentName ||
+              user.displayName ||
+              user.email?.split('@')[0] ||
+              'Student'
+            }
+            isTeacher={isTeacher}
+            onBackToCover={() => setScreen('cover')}
+            onSwitchTab={(tab) => {
+              if (tab === 'teacher' && !isTeacher) return;
+              setScreen(tab);
+            }}
+          />
+        )}
+
+        {screen === 'story' && user && (
           <StoryPageScreen
             page={currentPage}
             totalPages={STORY_PAGES.length}
@@ -258,7 +503,7 @@ export default function App() {
           />
         )}
 
-        {screen === 'question' && (
+        {screen === 'question' && user && (
           <QuestionScreen
             question={currentQuestion}
             page={currentPage}
@@ -271,7 +516,7 @@ export default function App() {
           />
         )}
 
-        {screen === 'result' && (
+        {screen === 'result' && user && (
           <ResultScreen
             score={correctQuestionsCount}
             totalQuestions={INFERENCE_QUESTIONS.length}
@@ -279,19 +524,21 @@ export default function App() {
             sentencesReadCount={sentencesReadCount}
             totalSentencesCount={totalSentencesCount}
             badgeCount={badgeCount}
+            recordSaved={Boolean(activeRecordId)}
+            onFeelingSentenceChange={handleFeelingSentenceChange}
             onOpenWordBank={() => setIsWordBankOpen(true)}
             onOpenStoryRebuilder={() => setScreen('rebuilder')}
           />
         )}
 
-        {screen === 'rebuilder' && (
+        {screen === 'rebuilder' && user && (
           <StoryRebuilderScreen
             onBackToResult={() => setScreen('result')}
             onFinishRebuilder={() => setScreen('final')}
           />
         )}
 
-        {screen === 'final' && (
+        {screen === 'final' && user && (
           <FinalScreen
             badgeCount={badgeCount}
             onRestartStory={handleRestartStory}
@@ -299,7 +546,7 @@ export default function App() {
           />
         )}
 
-        {screen === 'catalog' && (
+        {screen === 'catalog' && user && (
           <BookCatalogScreen
             badgeCount={badgeCount}
             onBackToFinal={() => setScreen('final')}

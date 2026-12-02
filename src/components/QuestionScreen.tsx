@@ -65,7 +65,7 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
   };
 
   const handlePronounceQuestion = () => {
-    speakText(question.question, { rate: 0.85 });
+    speakText(question.question, { rate: 0.9 });
   };
 
   // Render question text with the underlined vocabulary word

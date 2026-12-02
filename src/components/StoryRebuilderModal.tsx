@@ -41,7 +41,7 @@ export const StoryRebuilderModal: React.FC<StoryRebuilderModalProps> = ({ onClos
   const handleReadCurrentCustomPage = () => {
     if (!currentCustomPage) return;
     const text = currentCustomPage.sentences.map((s) => s.text).join(' ');
-    speakText(text, { rate: 0.85 });
+    speakText(text, { rate: 0.9 });
   };
 
   return (

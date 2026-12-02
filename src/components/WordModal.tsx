@@ -47,7 +47,7 @@ export const WordModal: React.FC<WordModalProps> = ({
   const IconComponent = ICONS[word.iconName] || Star;
 
   const handlePronounce = () => {
-    speakText(word.word, { rate: 0.8 });
+    speakText(word.word, { rate: 0.9 });
   };
 
   const handleSave = () => {

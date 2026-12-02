@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "LearningRecord": {
+      "title": "LearningRecord",
+      "description": "A student's completed storybook learning session record.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the student.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Display name of the student.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dateDisplay": {
+          "type": "string",
+          "description": "Formatted completion date (YYYY-MM-DD).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "inferenceScore": {
+          "type": "integer",
+          "description": "Number of inference questions answered correctly on the first try."
+        },
+        "inferenceTotal": {
+          "type": "integer",
+          "description": "Total number of inference questions."
+        },
+        "readingFirstTryCount": {
+          "type": "integer",
+          "description": "Number of story sentences read correctly on the first try."
+        },
+        "readingTotalSentences": {
+          "type": "integer",
+          "description": "Total number of story sentences."
+        },
+        "wordsToPractice": {
+          "type": "array",
+          "description": "Words pointed out by the reading feedback during the session."
+        },
+        "feelingSentence": {
+          "type": "string",
+          "description": "The student's reflection sentence: I felt ___ because ___.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was created."
+        }
+      },
+      "required": [
+        "studentUid",
+        "studentName",
+        "dateDisplay",
+        "inferenceScore",
+        "inferenceTotal",
+        "readingFirstTryCount",
+        "readingTotalSentences",
+        "wordsToPractice",
+        "feelingSentence",
+        "createdAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Stores a signed-in user's saved display name across logins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Saved display name chosen by the student.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile name was saved."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/learningRecords/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/LearningRecord"
+      },
+      "description": "Stores completed storybook learning records per student."
+    },
+    "/userProfiles/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Stores each student's saved display name for future logins."
+    }
+  }
+}
