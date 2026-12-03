@@ -31,6 +31,12 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.token.email == 'nuribom@g.skku.edu';
     }
 
+    function isValidWordList(listData) {
+      return listData is list &&
+        listData.size() <= 50 &&
+        (listData.size() == 0 || (listData[0] is string && listData[0].size() <= 60));
+    }
+
     // Validation blueprint for UserProfile
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
@@ -56,7 +62,6 @@ service cloud.firestore {
           'inferenceTotal',
           'readingFirstTryCount',
           'readingTotalSentences',
-          'wordsToPractice',
           'feelingSentence',
           'createdAt'
         ]) &&
@@ -68,6 +73,7 @@ service cloud.firestore {
           'inferenceTotal',
           'readingFirstTryCount',
           'readingTotalSentences',
+          'wordBank',
           'wordsToPractice',
           'feelingSentence',
           'createdAt'
@@ -97,9 +103,8 @@ service cloud.firestore {
         data.readingTotalSentences >= 1 &&
         data.readingTotalSentences <= 100 &&
         data.readingFirstTryCount <= data.readingTotalSentences &&
-        data.wordsToPractice is list &&
-        data.wordsToPractice.size() <= 50 &&
-        (data.wordsToPractice.size() == 0 || (data.wordsToPractice[0] is string && data.wordsToPractice[0].size() <= 60)) &&
+        (!('wordBank' in data) || isValidWordList(data.wordBank)) &&
+        (!('wordsToPractice' in data) || isValidWordList(data.wordsToPractice)) &&
         data.feelingSentence is string &&
         data.feelingSentence.size() >= 1 &&
         data.feelingSentence.size() <= 300 &&
@@ -141,6 +146,8 @@ service cloud.firestore {
       allow create: if isVerifiedUser() &&
         isValidId(recordId) &&
         isValidLearningRecord(incoming()) &&
+        'wordBank' in incoming() &&
+        !('wordsToPractice' in incoming()) &&
         incoming().createdAt == request.time;
 
       allow update: if isVerifiedUser() &&

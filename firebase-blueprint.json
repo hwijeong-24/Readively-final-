@@ -40,9 +40,13 @@
           "type": "integer",
           "description": "Total number of story sentences."
         },
+        "wordBank": {
+          "type": "array",
+          "description": "Unique words tapped and saved to the student's Word Bank during the session."
+        },
         "wordsToPractice": {
           "type": "array",
-          "description": "Words pointed out by the reading feedback during the session."
+          "description": "Legacy pronunciation-flagged words from records saved before Word Bank replaced it."
         },
         "feelingSentence": {
           "type": "string",
@@ -64,7 +68,6 @@
         "inferenceTotal",
         "readingFirstTryCount",
         "readingTotalSentences",
-        "wordsToPractice",
         "feelingSentence",
         "createdAt"
       ]

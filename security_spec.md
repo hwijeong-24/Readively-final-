@@ -4,7 +4,7 @@
 - Every document in `/learningRecords/{recordId}` must belong to a verified signed-in user (`studentUid == request.auth.uid` and `request.auth.token.email_verified == true`).
 - `createdAt` must equal `request.time` at creation and remain immutable on update.
 - `studentUid` must be immutable on update.
-- `wordsToPractice` is strictly bounded to at most 50 string items.
+- `wordBank` (and legacy `wordsToPractice`) is strictly bounded to at most 50 string items. New learning records must include `wordBank` and must not write `wordsToPractice`.
 - Only the verified teacher (`request.auth.token.email == 'nuribom@g.skku.edu'` and `email_verified == true`) can read/list all students' records.
 - Students can only read/list records where `resource.data.studentUid == request.auth.uid`.
 - Teacher View is strictly read-only: nobody can update another user's record, and no client can delete any learning record.
@@ -21,6 +21,6 @@
 7. Client-forged `createdAt` or `updatedAt` timestamp not equal to `request.time` -> `PERMISSION_DENIED`.
 8. Oversized document ID (>128 chars) or invalid characters in `recordId` / `userId` -> `PERMISSION_DENIED`.
 9. Oversized string (`studentName` > 100 chars, `displayName` > 100 chars, or `feelingSentence` > 300 chars) -> `PERMISSION_DENIED`.
-10. Unbounded array (`wordsToPractice` > 50 elements) or non-string first item -> `PERMISSION_DENIED`.
-11. Student updating `inferenceScore` or `readingFirstTryCount` after creation -> `PERMISSION_DENIED`.
+10. Unbounded array (`wordBank` > 50 elements) or non-string first item -> `PERMISSION_DENIED`.
+11. Student updating `inferenceScore`, `readingFirstTryCount`, or `wordBank` after creation -> `PERMISSION_DENIED`.
 12. Any user (including teacher) deleting a learning record or user profile -> `PERMISSION_DENIED`.

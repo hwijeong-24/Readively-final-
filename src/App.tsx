@@ -63,7 +63,6 @@ export default function App() {
   const [firstTryCorrectSentenceIds, setFirstTryCorrectSentenceIds] = useState<Set<string>>(
     new Set()
   );
-  const [pointedPracticeWords, setPointedPracticeWords] = useState<string[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [selectedEmotion, setSelectedEmotion] = useState<EmotionType>('happy');
   const [selectedBecause, setSelectedBecause] = useState<string>(
@@ -156,8 +155,6 @@ export default function App() {
           setAttemptedSentenceIds(new Set(parsed.attemptedSentenceIds));
         if (parsed.firstTryCorrectSentenceIds)
           setFirstTryCorrectSentenceIds(new Set(parsed.firstTryCorrectSentenceIds));
-        if (Array.isArray(parsed.pointedPracticeWords))
-          setPointedPracticeWords(parsed.pointedPracticeWords);
         if (parsed.activeRecordId) setActiveRecordId(parsed.activeRecordId);
         if (parsed.selectedEmotion) setSelectedEmotion(parsed.selectedEmotion);
         if (parsed.selectedBecause) setSelectedBecause(parsed.selectedBecause);
@@ -182,7 +179,6 @@ export default function App() {
         readSentenceIds: Array.from(readSentenceIds),
         attemptedSentenceIds: Array.from(attemptedSentenceIds),
         firstTryCorrectSentenceIds: Array.from(firstTryCorrectSentenceIds),
-        pointedPracticeWords,
         activeRecordId,
         selectedEmotion,
         selectedBecause,
@@ -203,7 +199,6 @@ export default function App() {
     readSentenceIds,
     attemptedSentenceIds,
     firstTryCorrectSentenceIds,
-    pointedPracticeWords,
     activeRecordId,
     selectedEmotion,
     selectedBecause,
@@ -231,7 +226,7 @@ export default function App() {
   // Correct questions count (only first-try correct counts towards score)
   const correctQuestionsCount = Object.values(questionAnswers).filter((a) => a.isCorrect).length;
 
-  // Sentence read handler (tracks first-try reading accuracy & words pointed out by feedback)
+  // Sentence read handler (tracks first-try reading accuracy)
   const handleSentenceRead = (
     sentenceId: string,
     feedback: ReadingFeedback,
@@ -248,28 +243,6 @@ export default function App() {
       }
       return isFirstAttempt ? new Set([...prevAttempted, sentenceId]) : prevAttempted;
     });
-
-    const wordsFromFeedback: string[] = [];
-    if (feedback.diffWord) {
-      wordsFromFeedback.push(feedback.diffWord);
-    }
-    if (Array.isArray(feedback.practiceWords)) {
-      wordsFromFeedback.push(...feedback.practiceWords);
-    }
-    if (wordsFromFeedback.length > 0) {
-      setPointedPracticeWords((prev) => {
-        const existingLower = new Set(prev.map((w) => w.toLowerCase()));
-        const next = [...prev];
-        for (const w of wordsFromFeedback) {
-          const clean = w.trim();
-          if (clean && !existingLower.has(clean.toLowerCase())) {
-            existingLower.add(clean.toLowerCase());
-            next.push(clean);
-          }
-        }
-        return next;
-      });
-    }
 
     setSentenceFeedbacks((prev) => ({
       ...prev,
@@ -329,6 +302,16 @@ export default function App() {
       const studentName =
         savedStudentName || user.displayName || user.email?.split('@')[0] || 'Student';
 
+      const uniqueWordBank = Array.from(
+        new Map(
+          [...savedWords]
+            .reverse()
+            .map((item) => item.word.trim())
+            .filter(Boolean)
+            .map((word) => [word.toLowerCase(), word] as const)
+        ).values()
+      );
+
       setActiveRecordId(recordId);
       createLearningRecord(recordId, {
         studentUid: user.uid,
@@ -338,7 +321,7 @@ export default function App() {
         inferenceTotal: INFERENCE_QUESTIONS.length,
         readingFirstTryCount: firstTryCorrectSentenceIds.size,
         readingTotalSentences: totalSentencesCount,
-        wordsToPractice: pointedPracticeWords,
+        wordBank: uniqueWordBank,
         feelingSentence,
       }).catch((err) => {
         console.warn('Failed to save learning record:', err);
@@ -396,7 +379,6 @@ export default function App() {
     setReadSentenceIds(new Set());
     setAttemptedSentenceIds(new Set());
     setFirstTryCorrectSentenceIds(new Set());
-    setPointedPracticeWords([]);
     setActiveRecordId(null);
     savingRecordRef.current = false;
     setSelectedEmotion('happy');

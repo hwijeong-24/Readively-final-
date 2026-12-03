@@ -190,6 +190,22 @@ export async function saveUserProfileName(uid: string, displayName: string): Pro
   return sanitizedName;
 }
 
+function dedupeWords(words: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of words) {
+    const clean = String(raw).trim().slice(0, 60);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+      if (result.length >= 50) break;
+    }
+  }
+  return result;
+}
+
 function sanitizeLearningRecordPayload(
   input: Omit<LearningRecordItem, 'id' | 'createdAtMs'>
 ) {
@@ -208,13 +224,7 @@ function sanitizeLearningRecordPayload(
     0,
     Math.min(readingTotalSentences, Math.floor(input.readingFirstTryCount))
   );
-  const wordsToPractice = Array.from(
-    new Set(
-      (input.wordsToPractice || [])
-        .map((w) => String(w).trim().slice(0, 60))
-        .filter(Boolean)
-    )
-  ).slice(0, 50);
+  const wordBank = dedupeWords(input.wordBank || []);
   const feelingSentence =
     (input.feelingSentence || 'I felt happy because I finished the story!')
       .trim()
@@ -228,7 +238,7 @@ function sanitizeLearningRecordPayload(
     inferenceTotal,
     readingFirstTryCount,
     readingTotalSentences,
-    wordsToPractice,
+    wordBank,
     feelingSentence,
   };
 }
@@ -278,7 +288,7 @@ function mapDocToRecord(docId: string, data: Record<string, any>): LearningRecor
     inferenceTotal: Number(data.inferenceTotal ?? 5),
     readingFirstTryCount: Number(data.readingFirstTryCount ?? 0),
     readingTotalSentences: Number(data.readingTotalSentences ?? 18),
-    wordsToPractice: Array.isArray(data.wordsToPractice) ? data.wordsToPractice.map(String) : [],
+    wordBank: Array.isArray(data.wordBank) ? dedupeWords(data.wordBank.map(String)) : undefined,
     feelingSentence: String(data.feelingSentence || ''),
     createdAtMs: ts,
   };

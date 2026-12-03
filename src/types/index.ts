@@ -86,7 +86,7 @@ export interface LearningRecordItem {
   inferenceTotal: number;
   readingFirstTryCount: number;
   readingTotalSentences: number;
-  wordsToPractice: string[];
+  wordBank?: string[];
   feelingSentence: string;
   createdAtMs: number;
 }

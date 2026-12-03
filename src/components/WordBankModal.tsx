@@ -44,7 +44,7 @@ export const WordBankModal: React.FC<WordBankModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 font-story">
-                My Word Bank (나의 단어장)
+                Word Bank (단어장)
               </h2>
               <p className="text-xs text-slate-500">
                 {savedWords.length} words saved (저장된 단어)

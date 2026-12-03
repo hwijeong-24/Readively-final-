@@ -127,10 +127,10 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={onOpenWordBank}
           className="h-9 px-2.5 sm:px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-amber-800 flex items-center gap-1.5 transition-colors text-xs font-bold cursor-pointer"
-          title="단어장 열기"
+          title="Word Bank (단어장 열기)"
         >
           <Bookmark className="w-4 h-4 text-amber-600 fill-amber-500/20" />
-          <span className="hidden sm:inline">단어장</span>
+          <span className="hidden sm:inline">Word Bank</span>
           <span className="w-5 h-5 rounded-full bg-amber-500 text-white text-[11px] font-bold flex items-center justify-center tabular-nums">
             {wordBankCount}
           </span>

@@ -240,26 +240,38 @@ export const RecordsScreen: React.FC<RecordsScreenProps> = ({
                 </div>
               </div>
 
-              {/* Words to Practice */}
-              <div>
-                <span className="text-[11px] font-bold text-slate-500 block mb-1 font-korean">
-                  연습할 단어 (Words to practice)
-                </span>
-                {record.wordsToPractice.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {record.wordsToPractice.map((word, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2.5 py-0.5 rounded-lg bg-amber-100/90 text-amber-900 text-xs font-bold font-story"
-                      >
-                        {word}
-                      </span>
-                    ))}
+              {/* Word Bank */}
+              {(() => {
+                const uniqueWords = Array.from(
+                  new Map(
+                    (record.wordBank ?? [])
+                      .map((w) => w.trim())
+                      .filter(Boolean)
+                      .map((w) => [w.toLowerCase(), w] as const)
+                  ).values()
+                );
+                return (
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-500 block mb-1 font-korean">
+                      Word Bank (단어장)
+                    </span>
+                    {uniqueWords.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {uniqueWords.map((word) => (
+                          <span
+                            key={word.toLowerCase()}
+                            className="px-2.5 py-0.5 rounded-lg bg-amber-100/90 text-amber-900 text-xs font-bold font-story"
+                          >
+                            {word}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">No saved words</p>
+                    )}
                   </div>
-                ) : (
-                  <p className="text-xs text-slate-400 font-korean">없음 (None)</p>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Feeling Sentence */}
               <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-100">
