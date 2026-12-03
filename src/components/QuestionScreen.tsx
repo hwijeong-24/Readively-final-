@@ -237,12 +237,7 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
             sounds.playPageFlip();
             onContinue();
           }}
-          disabled={!isResolved}
-          className={`h-11 px-5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all ${
-            isResolved
-              ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/20 active:scale-95 cursor-pointer'
-              : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-          }`}
+          className="h-11 px-5 rounded-2xl font-bold text-xs flex items-center gap-1.5 transition-all bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/20 active:scale-95 cursor-pointer"
         >
           <span>Continue</span>
           <ArrowRight className="w-4 h-4" />

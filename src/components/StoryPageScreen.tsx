@@ -1,17 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { StoryPage, WordDefinition, ReadingFeedback, StorySentence } from '../types';
-import { Mic, MicOff, Volume2, ArrowLeft, ArrowRight, Star, RotateCcw, CheckCircle2, AlertCircle, Gauge } from 'lucide-react';
+import { Mic, MicOff, Volume2, ArrowLeft, ArrowRight, Star, RotateCcw, CheckCircle2, AlertCircle, Gauge, Play, Square } from 'lucide-react';
 import {
   NORMAL_SPEECH_RATE,
   SLOW_SPEECH_RATE,
   speakText,
   stopSpeaking,
   startSpeechRecognition,
+  startAudioRecording,
   evaluateReading,
   isSpeechRecognitionSupported,
   isInAppBrowser,
   isHttpsOrLocalhost,
   SpeechRecognitionController,
+  AudioRecorderController,
 } from '../utils/speech';
 import { sounds } from '../utils/soundEffects';
 import { StoryIllustration } from './StoryIllustration';
@@ -43,11 +45,13 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
   const [activeSentenceIndex, setActiveSentenceIndex] = useState<number>(0);
   const activeSentence: StorySentence = page.sentences[activeSentenceIndex] || page.sentences[0];
 
-  // Speech recognition & audio state (SpeechRecognition only, no MediaRecorder)
+  // Speech recognition & audio state
   const [isListening, setIsListening] = useState<boolean>(false);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
   const [interimTranscript, setInterimTranscript] = useState<string>('');
   const [isPlayingModel, setIsPlayingModel] = useState<boolean>(false);
+  const [isPlayingMyRecording, setIsPlayingMyRecording] = useState<boolean>(false);
+  const [recordedAudioUrls, setRecordedAudioUrls] = useState<Record<string, string>>({});
   const [playbackRate, setPlaybackRate] = useState<number>(NORMAL_SPEECH_RATE);
   const [noSpeechDetected, setNoSpeechDetected] = useState<boolean>(false);
   const [micPermissionDenied, setMicPermissionDenied] = useState<boolean>(false);
@@ -60,6 +64,9 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
 
   // Controllers
   const recognitionRef = useRef<SpeechRecognitionController | null>(null);
+  const audioRecorderRef = useRef<AudioRecorderController | null>(null);
+  const myAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const recordedAudioUrlsRef = useRef<Record<string, string>>({});
   const latestTranscriptRef = useRef<string>('');
   const listeningTargetIndexRef = useRef<number>(0);
   const sessionHandledRef = useRef<boolean>(false);
@@ -71,13 +78,29 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     (s, idx) => idx > activeSentenceIndex && !readSentenceIds.has(s.id)
   );
 
+  const stopMyRecording = () => {
+    if (myAudioPlayerRef.current) {
+      myAudioPlayerRef.current.pause();
+      myAudioPlayerRef.current.currentTime = 0;
+      myAudioPlayerRef.current.onended = null;
+      myAudioPlayerRef.current.onerror = null;
+      myAudioPlayerRef.current = null;
+    }
+    setIsPlayingMyRecording(false);
+  };
+
   // Reset audio & select first unread sentence on page change
   useEffect(() => {
     stopSpeaking();
+    stopMyRecording();
     setIsPlayingModel(false);
     if (recognitionRef.current) {
       recognitionRef.current.abort();
       recognitionRef.current = null;
+    }
+    if (audioRecorderRef.current) {
+      audioRecorderRef.current.abort();
+      audioRecorderRef.current = null;
     }
     setIsListening(false);
 
@@ -94,15 +117,29 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
   }, [page.pageNumber]);
 
   useEffect(() => {
+    recordedAudioUrlsRef.current = recordedAudioUrls;
+  }, [recordedAudioUrls]);
+
+  useEffect(() => {
     return () => {
       if (recognitionRef.current) {
         recognitionRef.current.abort();
       }
+      if (audioRecorderRef.current) {
+        audioRecorderRef.current.abort();
+      }
+      stopMyRecording();
       stopSpeaking();
+      Object.values(recordedAudioUrlsRef.current).forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      });
     };
   }, []);
 
   const handlePlayModelReading = (text: string, rate: number = playbackRate) => {
+    stopMyRecording();
     setIsPlayingModel(true);
     speakText(text, {
       rate,
@@ -110,11 +147,38 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     });
   };
 
-  // Start speech recognition for a specific sentence index (SpeechRecognition only)
+  const handlePlayMyRecording = (audioUrl: string) => {
+    if (isPlayingMyRecording) {
+      stopMyRecording();
+      return;
+    }
+    stopSpeaking();
+    setIsPlayingModel(false);
+    stopMyRecording();
+
+    const audio = new Audio(audioUrl);
+    myAudioPlayerRef.current = audio;
+    setIsPlayingMyRecording(true);
+    audio.onended = () => {
+      myAudioPlayerRef.current = null;
+      setIsPlayingMyRecording(false);
+    };
+    audio.onerror = () => {
+      myAudioPlayerRef.current = null;
+      setIsPlayingMyRecording(false);
+    };
+    audio.play().catch(() => {
+      myAudioPlayerRef.current = null;
+      setIsPlayingMyRecording(false);
+    });
+  };
+
+  // Start speech recognition & temporary audio capture for a specific sentence index
   const handleStartListening = (targetIndex = activeSentenceIndex) => {
-    if (isPlayingModel || isListening || !speechSupported) return;
+    if (isPlayingModel || isPlayingMyRecording || isListening || !speechSupported) return;
 
     stopSpeaking();
+    stopMyRecording();
     setIsPlayingModel(false);
     setActiveSentenceIndex(targetIndex);
     listeningTargetIndexRef.current = targetIndex;
@@ -146,6 +210,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
         // Handled in onFinal
       },
     });
+    audioRecorderRef.current = startAudioRecording();
   };
 
   const handleStopListening = async () => {
@@ -173,11 +238,19 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     setIsListening(false);
 
     if (recognitionError === 'not-allowed' || recognitionError === 'service-not-allowed') {
+      if (audioRecorderRef.current) {
+        audioRecorderRef.current.abort();
+        audioRecorderRef.current = null;
+      }
       setMicPermissionDenied(true);
       return;
     }
 
     if (recognitionError === 'not_supported') {
+      if (audioRecorderRef.current) {
+        audioRecorderRef.current.abort();
+        audioRecorderRef.current = null;
+      }
       return;
     }
 
@@ -202,8 +275,14 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
             )
             .map((w) => w.matchText || w.word);
 
+    const activeRecorder = audioRecorderRef.current;
+    audioRecorderRef.current = null;
+
     setIsEvaluating(true);
-    const feedback = await evaluateReading(target.text, cleanTranscript, keyWordStrings);
+    const [feedback, recordedUrl] = await Promise.all([
+      evaluateReading(target.text, cleanTranscript, keyWordStrings),
+      activeRecorder ? activeRecorder.stop() : Promise.resolve(null),
+    ]);
 
     // Strictly preserve fixed practice words per sentence without overwriting Section 7 Korean feedback
     if (target.practiceWords && target.practiceWords.length > 0) {
@@ -225,8 +304,25 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     setActiveSentenceIndex(sentenceIndex);
 
     if (feedback.situation === 'no_speech') {
+      if (recordedUrl) {
+        try {
+          URL.revokeObjectURL(recordedUrl);
+        } catch {}
+      }
       setNoSpeechDetected(true);
       return;
+    }
+
+    if (recordedUrl) {
+      setRecordedAudioUrls((prev) => {
+        const oldUrl = prev[target.id];
+        if (oldUrl && oldUrl !== recordedUrl) {
+          try {
+            URL.revokeObjectURL(oldUrl);
+          } catch {}
+        }
+        return { ...prev, [target.id]: recordedUrl };
+      });
     }
 
     if (feedback.situation === 'success') {
@@ -329,7 +425,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
     );
   };
 
-  const micDisabled = isPlayingModel || !speechSupported;
+  const micDisabled = isPlayingModel || isPlayingMyRecording || !speechSupported;
 
   return (
     <div className="flex-1 flex flex-col justify-between max-w-lg mx-auto w-full px-3 py-2 sm:px-4">
@@ -350,6 +446,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                 onClick={() => {
                   if (!isListening) {
                     stopSpeaking();
+                    stopMyRecording();
                     setIsPlayingModel(false);
                     setActiveSentenceIndex(index);
                     setNoSpeechDetected(false);
@@ -413,6 +510,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                 onClick={() => {
                   if (activeSentenceIndex > 0 && !isListening) {
                     stopSpeaking();
+                    stopMyRecording();
                     setIsPlayingModel(false);
                     setActiveSentenceIndex(activeSentenceIndex - 1);
                     setNoSpeechDetected(false);
@@ -432,6 +530,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
                 onClick={() => {
                   if (activeSentenceIndex < page.sentences.length - 1 && !isListening) {
                     stopSpeaking();
+                    stopMyRecording();
                     setIsPlayingModel(false);
                     setActiveSentenceIndex(activeSentenceIndex + 1);
                     setNoSpeechDetected(false);
@@ -618,26 +717,51 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
               💡 {currentSentenceFeedback.koreanTip}
             </p>
 
-            {/* Model Audio Playback Controls (Normal 0.9 / Slow 0.7) */}
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                onClick={() => handlePlayModelReading(activeSentence.text, NORMAL_SPEECH_RATE)}
-                className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors font-korean cursor-pointer ${
-                  isPlayingModel
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                }`}
-              >
-                <Volume2 className="w-4 h-4" />
-                <span>{isPlayingModel ? '재생 중...' : '올바른 발음 듣기 (0.9x)'}</span>
-              </button>
-              <button
-                onClick={() => handlePlayModelReading(activeSentence.text, SLOW_SPEECH_RATE)}
-                className="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 transition-colors font-korean cursor-pointer"
-              >
-                <Gauge className="w-4 h-4 text-indigo-600" />
-                <span>천천히 (0.7x)</span>
-              </button>
+            {/* Model Audio & My Recording Playback Controls */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handlePlayModelReading(activeSentence.text, NORMAL_SPEECH_RATE)}
+                  className={`flex-1 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors font-korean cursor-pointer ${
+                    isPlayingModel
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4" />
+                  <span>{isPlayingModel ? '재생 중...' : '올바른 발음 듣기 (0.9x)'}</span>
+                </button>
+                <button
+                  onClick={() => handlePlayModelReading(activeSentence.text, SLOW_SPEECH_RATE)}
+                  className="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 transition-colors font-korean cursor-pointer"
+                >
+                  <Gauge className="w-4 h-4 text-indigo-600" />
+                  <span>천천히 (0.7x)</span>
+                </button>
+              </div>
+              {recordedAudioUrls[activeSentence.id] && (
+                <button
+                  type="button"
+                  onClick={() => handlePlayMyRecording(recordedAudioUrls[activeSentence.id])}
+                  className={`w-full py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 border transition-colors font-korean cursor-pointer ${
+                    isPlayingMyRecording
+                      ? 'bg-rose-500 text-white border-rose-500'
+                      : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {isPlayingMyRecording ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>내 녹음 재생 중... (정지)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>내 녹음 다시 듣기</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -672,6 +796,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
             onClick={() => {
               if (isListening) return;
               stopSpeaking();
+              stopMyRecording();
               setIsPlayingModel(false);
               setNoSpeechDetected(false);
               if (activeSentenceIndex > 0) {
@@ -760,6 +885,7 @@ export const StoryPageScreen: React.FC<StoryPageScreenProps> = ({
               onClick={() => {
                 if (isListening) return;
                 stopSpeaking();
+                stopMyRecording();
                 setIsPlayingModel(false);
                 setNoSpeechDetected(false);
                 if (hasNextSentence) {

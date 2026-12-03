@@ -226,6 +226,138 @@ export function startSpeechRecognition(callbacks: {
   };
 }
 
+export interface AudioRecorderController {
+  stop: () => Promise<string | null>;
+  abort: () => void;
+}
+
+/**
+ * Captures an in-memory audio Blob URL for temporary student replay.
+ * Fails gracefully so SpeechRecognition is never blocked or interrupted.
+ */
+export function startAudioRecording(): AudioRecorderController {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof MediaRecorder === 'undefined'
+  ) {
+    return {
+      stop: async () => null,
+      abort: () => {},
+    };
+  }
+
+  let mediaRecorder: MediaRecorder | null = null;
+  let mediaStream: MediaStream | null = null;
+  const chunks: Blob[] = [];
+  let aborted = false;
+  let stopRequested = false;
+  let finalized = false;
+
+  const cleanupStream = () => {
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      mediaStream = null;
+    }
+  };
+
+  const buildBlobUrl = (): string | null => {
+    if (chunks.length === 0) return null;
+    try {
+      const mimeType = mediaRecorder?.mimeType || chunks[0]?.type || 'audio/webm';
+      const blob = new Blob(chunks, { type: mimeType });
+      if (blob.size === 0) return null;
+      return URL.createObjectURL(blob);
+    } catch {
+      return null;
+    }
+  };
+
+  navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .then((stream) => {
+      if (aborted || stopRequested) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        return;
+      }
+      mediaStream = stream;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((type) => {
+        try {
+          return MediaRecorder.isTypeSupported(type);
+        } catch {
+          return false;
+        }
+      });
+
+      const recorder = supportedType
+        ? new MediaRecorder(stream, { mimeType: supportedType })
+        : new MediaRecorder(stream);
+
+      mediaRecorder = recorder;
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          chunks.push(event.data);
+        }
+      };
+      recorder.start(250);
+    })
+    .catch(() => {
+      cleanupStream();
+    });
+
+  return {
+    abort: () => {
+      aborted = true;
+      try {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+          mediaRecorder.stop();
+        }
+      } catch {}
+      cleanupStream();
+    },
+    stop: () =>
+      new Promise<string | null>((resolve) => {
+        stopRequested = true;
+        if (aborted || !mediaRecorder || mediaRecorder.state === 'inactive') {
+          cleanupStream();
+          return resolve(buildBlobUrl());
+        }
+
+        const finish = () => {
+          if (finalized) return;
+          finalized = true;
+          cleanupStream();
+          resolve(buildBlobUrl());
+        };
+
+        mediaRecorder.onstop = finish;
+        mediaRecorder.onerror = finish;
+        try {
+          mediaRecorder.stop();
+        } catch {
+          finish();
+        }
+        setTimeout(finish, 1200);
+      }),
+  };
+}
+
 interface WordToken {
   display: string;
   norm: string;
