@@ -70,10 +70,12 @@ export default function App() {
   );
   const [sentenceFeedbacks, setSentenceFeedbacks] = useState<Record<string, ReadingFeedback>>({});
   const [savedWords, setSavedWords] = useState<WordBankItem[]>([]);
+  const [sessionSavedWords, setSessionSavedWords] = useState<WordBankItem[]>([]);
   const [questionAnswers, setQuestionAnswers] = useState<
     Record<string, { selectedIndex: number; isCorrect: boolean }>
   >({});
   const [completedStoryIds, setCompletedStoryIds] = useState<string[]>([]);
+  const [sessionCompleted, setSessionCompleted] = useState<boolean>(false);
   const [badgeCount, setBadgeCount] = useState<number>(1);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
@@ -81,7 +83,7 @@ export default function App() {
 
   // Modal States
   const [activeWordPopup, setActiveWordPopup] = useState<WordDefinition | null>(null);
-  const [isWordBankOpen, setIsWordBankOpen] = useState<boolean>(false);
+  const [wordBankModalSource, setWordBankModalSource] = useState<'all' | 'session' | null>(null);
 
   const isTeacher = isTeacherUser(user);
 
@@ -160,11 +162,14 @@ export default function App() {
         if (parsed.selectedBecause) setSelectedBecause(parsed.selectedBecause);
         if (parsed.sentenceFeedbacks) setSentenceFeedbacks(parsed.sentenceFeedbacks);
         if (parsed.savedWords) setSavedWords(parsed.savedWords);
+        if (parsed.sessionSavedWords) setSessionSavedWords(parsed.sessionSavedWords);
         if (parsed.questionAnswers) setQuestionAnswers(parsed.questionAnswers);
         if (parsed.currentPageNum) setCurrentPageNum(parsed.currentPageNum);
         if (parsed.screen) setScreen(parsed.screen);
         if (parsed.currentQuestionId) setCurrentQuestionId(parsed.currentQuestionId);
         if (parsed.completedStoryIds) setCompletedStoryIds(parsed.completedStoryIds);
+        if (typeof parsed.sessionCompleted === 'boolean')
+          setSessionCompleted(parsed.sessionCompleted);
         if (typeof parsed.badgeCount === 'number') setBadgeCount(parsed.badgeCount);
       }
     } catch (e) {
@@ -184,11 +189,13 @@ export default function App() {
         selectedBecause,
         sentenceFeedbacks,
         savedWords,
+        sessionSavedWords,
         questionAnswers,
         currentPageNum,
         screen,
         currentQuestionId,
         completedStoryIds,
+        sessionCompleted,
         badgeCount,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
@@ -204,11 +211,13 @@ export default function App() {
     selectedBecause,
     sentenceFeedbacks,
     savedWords,
+    sessionSavedWords,
     questionAnswers,
     currentPageNum,
     screen,
     currentQuestionId,
     completedStoryIds,
+    sessionCompleted,
     badgeCount,
   ]);
 
@@ -252,11 +261,11 @@ export default function App() {
 
   // Toggle word in Word Bank
   const handleToggleWordBank = (wordDef: WordDefinition) => {
-    const isAlreadySaved = savedWordSet.has(wordDef.word.toLowerCase());
+    const targetWord = wordDef.word.toLowerCase();
+    const isAlreadySaved = savedWordSet.has(targetWord);
     if (isAlreadySaved) {
-      setSavedWords((prev) =>
-        prev.filter((w) => w.word.toLowerCase() !== wordDef.word.toLowerCase())
-      );
+      setSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== targetWord));
+      setSessionSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== targetWord));
     } else {
       const newItem: WordBankItem = {
         ...wordDef,
@@ -264,12 +273,18 @@ export default function App() {
         pageNumber: currentPageNum,
       };
       setSavedWords((prev) => [newItem, ...prev]);
+      setSessionSavedWords((prev) => [
+        newItem,
+        ...prev.filter((w) => w.word.toLowerCase() !== targetWord),
+      ]);
     }
   };
 
   // Remove word directly from Word Bank modal
   const handleRemoveWordFromBank = (word: string) => {
-    setSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== word.toLowerCase()));
+    const targetWord = word.toLowerCase();
+    setSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== targetWord));
+    setSessionSavedWords((prev) => prev.filter((w) => w.word.toLowerCase() !== targetWord));
   };
 
   // Answer inference question
@@ -283,11 +298,14 @@ export default function App() {
     });
   };
 
-  // Mark story as completed, save Firestore learning record once per story, and open Badge screen
+  // Mark reading session as completed, increment badge once per session, save Firestore learning record, and open Badge screen
   const handleFinishAndGetBadge = (feelingSentenceOverride?: string) => {
-    if (!completedStoryIds.includes(CURRENT_STORY_ID)) {
-      setCompletedStoryIds((prev) => [...prev, CURRENT_STORY_ID]);
+    if (!sessionCompleted) {
+      setSessionCompleted(true);
       setBadgeCount((prev) => prev + 1);
+      if (!completedStoryIds.includes(CURRENT_STORY_ID)) {
+        setCompletedStoryIds((prev) => [...prev, CURRENT_STORY_ID]);
+      }
     }
 
     const activeOption =
@@ -304,7 +322,7 @@ export default function App() {
 
       const uniqueWordBank = Array.from(
         new Map(
-          [...savedWords]
+          [...sessionSavedWords]
             .reverse()
             .map((item) => item.word.trim())
             .filter(Boolean)
@@ -380,6 +398,8 @@ export default function App() {
     setAttemptedSentenceIds(new Set());
     setFirstTryCorrectSentenceIds(new Set());
     setActiveRecordId(null);
+    setSessionCompleted(false);
+    setSessionSavedWords([]);
     savingRecordRef.current = false;
     setSelectedEmotion('happy');
     setSelectedBecause(EMOTION_OPTIONS[0].becauseOptions[0]);
@@ -438,7 +458,7 @@ export default function App() {
         wordBankCount={savedWords.length}
         badgeCount={badgeCount}
         soundEnabled={soundEnabled}
-        onOpenWordBank={() => setIsWordBankOpen(true)}
+        onOpenWordBank={() => setWordBankModalSource('all')}
         onToggleSound={() => setSoundEnabled((prev) => !prev)}
         onOpenHomeConfirm={() => setShowHomeConfirmModal(true)}
       />
@@ -470,6 +490,9 @@ export default function App() {
             onSignOut={handleSignOut}
             onOpenBook={() => {
               if (!user) return;
+              if (sessionCompleted) {
+                resetReadingSession();
+              }
               setScreen('story');
               setCurrentPageNum(1);
             }}
@@ -537,7 +560,7 @@ export default function App() {
           <ResultScreen
             score={correctQuestionsCount}
             totalQuestions={INFERENCE_QUESTIONS.length}
-            savedWords={savedWords}
+            savedWords={sessionSavedWords}
             sentencesReadCount={sentencesReadCount}
             totalSentencesCount={totalSentencesCount}
             badgeCount={badgeCount}
@@ -550,7 +573,7 @@ export default function App() {
             }}
             onSelectBecause={setSelectedBecause}
             onFeelingSentenceChange={handleFeelingSentenceChange}
-            onOpenWordBank={() => setIsWordBankOpen(true)}
+            onOpenWordBank={() => setWordBankModalSource('session')}
             onOpenStoryRebuilder={() => setScreen('rebuilder')}
             onFinishAndGetBadge={handleFinishAndGetBadge}
           />
@@ -591,11 +614,11 @@ export default function App() {
       />
 
       {/* Word Bank Drawer/Modal */}
-      {isWordBankOpen && (
+      {wordBankModalSource && (
         <WordBankModal
-          savedWords={savedWords}
+          savedWords={wordBankModalSource === 'session' ? sessionSavedWords : savedWords}
           onRemoveWord={handleRemoveWordFromBank}
-          onClose={() => setIsWordBankOpen(false)}
+          onClose={() => setWordBankModalSource(null)}
         />
       )}
 
